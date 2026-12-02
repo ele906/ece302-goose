@@ -1,8 +1,3 @@
-#include <DFRobot_HuskylensV2.h>
-#include <ProtocolV2.h>
-#include <Result.h>
-#include <XiaozhiTextCheck.h>
-
 #include <Wire.h>
 #include <SoftwareSerial.h>
 
@@ -11,27 +6,27 @@
 #include "audio.h"
 #include "speed.h"
 
-SoftwareSerial xbee(10, 11); // DOUT - 10 (Rx) DIN - 11 (Tx)
+SoftwareSerial xbee(10, 11); // DOUT -> 10 (Rx), DIN -> 11 (Tx)
 
 enum class State { IDLE, ACQUIRE, TRACK, PECK, DONE, SEARCH };
-const unsigned long DONE_HOLD_MS = 5000;   // stay stopped this long after a peck
+
+const unsigned long DONE_HOLD_MS = 5000;
+const unsigned long SEARCH_TIMEOUT_MS = 10000;
 
 State state = State::IDLE;
 State prevState = State::IDLE;
-
 unsigned long stateStartMs = 0;
-const unsigned long SEARCH_TIMEOUT_MS = 10000;  // lost this long -> back to IDLE
+bool pecked = false;
 
-// Point steering and head at the face
 static void aimAtTarget() {
   int error = tracker::getTargetXCenter() - tracker::FRAME_CENTER_X;
 
   if (abs(error) <= tracker::CENTER_THRESHOLD) {
     servo::setSteer(servo::STEER_PWM_u0);
   } else {
-    servo::setSteer(servo::STEER_PWM_u0 + (error / 2));  // flip sign if it steers away
+    servo::setSteer(servo::STEER_PWM_u0 + (error / 2));
   }
-  servo::setNeckX(servo::GOOSE_PWM_u0 + (error / 4));    // flip sign if head turns away
+  servo::setNeckX(servo::GOOSE_PWM_u0 + (error / 4));
 }
 
 static void centerEverything() {
@@ -43,7 +38,7 @@ void setup() {
   Serial.begin(115200);
   xbee.begin(115200);
 
-  speed::begin();     // car stopped on boot
+  speed::begin();
   tracker::begin();
   audio::begin();
   servo::begin();
@@ -52,22 +47,23 @@ void setup() {
 }
 
 void loop() {
-  // ------ 1. Inputs ------
   tracker::update();
   audio::update();
 
   bool sees  = tracker::targetVisible();
   bool lost  = tracker::targetLost();
-  bool close = sees && tracker::getTargetWidth() >= tracker::PECK_WIDTH_THRESHOLD;
+  bool close = sees && tracker::isTooClose();
 
-  // ------ 2. State transitions ------
+  // Update the state from the current camera reading.
   switch (state) {
     case State::IDLE:
       if (sees) state = State::ACQUIRE;
       break;
 
     case State::ACQUIRE:
-      state = State::TRACK;
+      if (lost)       state = State::SEARCH;
+      else if (close) state = State::PECK;
+      else if (sees)  state = State::TRACK;
       break;
 
     case State::TRACK:
@@ -76,40 +72,50 @@ void loop() {
       break;
 
     case State::PECK:
-      if (lost) state = State::SEARCH;
-      else if (!close && !servo::isPecking()) state = State::TRACK;
-      break;
-
-    case State::SEARCH:
-      if (sees) state = State::TRACK;
-      else if (millis() - stateStartMs > SEARCH_TIMEOUT_MS) state = State::IDLE;
-      break;
-
-    case State::PECK:
-      if (lost) state = State::SEARCH;
-      else if (!servo::isPecking() && pecked) state = State::DONE;
+      if (pecked) {
+        if (!servo::isPecking()) state = State::DONE;
+      } else if (lost) {
+        state = State::SEARCH;
+      } else if (sees && !close) {
+        state = State::TRACK;
+      }
       break;
 
     case State::DONE:
-      if (millis() - stateStartMs > DONE_HOLD_MS) state = State::IDLE;
+      // Wait for the hold time to pass and the person to leave.
+      if (millis() - stateStartMs > DONE_HOLD_MS && !sees) {
+        state = State::IDLE;
+      }
+      break;
+
+    case State::SEARCH:
+      if (close)      state = State::PECK;
+      else if (sees)  state = State::TRACK;
+      else if (millis() - stateStartMs > SEARCH_TIMEOUT_MS) {
+        state = State::IDLE;
+      }
       break;
   }
 
-  // ------ 3. Sounds on state change ------
+  // Run these actions once when entering a state.
   if (state != prevState) {
     stateStartMs = millis();
+    if (state == State::PECK) pecked = false;
+
     switch (state) {
       case State::ACQUIRE: audio::playSuccess(); break;
       case State::SEARCH:  audio::playHonk2();   break;
       default: break;
     }
+
     prevState = state;
   }
 
-  // ------ 4. Act ------
+  // Send motor, steering, and neck commands.
   switch (state) {
     case State::IDLE:
     case State::SEARCH:
+    case State::DONE:
       speed::stop();
       centerEverything();
       break;
@@ -119,26 +125,28 @@ void loop() {
       break;
 
     case State::TRACK:
-      if (sees) {                       // on a missed frame, keep last command
+      if (sees && !close) {
         aimAtTarget();
-        speed::driveForWidth(tracker::getTargetWidth());
+        speed::driveForWidth(tracker::getTargetWidth(),
+                             tracker::SLOW_START_W,
+                             tracker::STOP_WIDTH);
+      } else {
+        speed::stop();
       }
       break;
 
-    case State::PECK: {
+    case State::PECK:
       speed::stop();
       if (sees) aimAtTarget();
-      bool wasPecking = servo::isPecking();
-      servo::triggerPeck();             // cooldown inside servo.cpp
-      if (!wasPecking && servo::isPecking()) audio::playHonk1();  // honk once per peck
-      break;
-    }
 
-    case State::DONE: {
-      speed::stop();
-      centerEverything();
+      if (close && !pecked) {
+        servo::triggerPeck();
+        if (servo::isPecking()) {
+          audio::playHonk1();
+          pecked = true;
+        }
+      }
       break;
-    }
   }
 
   servo::update();

@@ -3,18 +3,38 @@
 
 namespace tracker {
 
+// ------ Debug ------
+constexpr bool DEBUG_PRINT = false;   // true: print every detection (slows the loop)
+
+// ------ Person filter ------
+constexpr int  PERSON_ID = 1;         // ID the camera gave "person" when you learned it
+constexpr int  MIN_BOX_W = 40;        // ignore tiny junk boxes
+
+// ------ Aim ------
 constexpr int  CENTER_THRESHOLD = 30;
-constexpr int  FRAME_CENTER_X   = 320;  // HuskyLens 2 resolution is 640
-constexpr int  TARGET_ID        = 1;
+constexpr int  FRAME_CENTER_X   = 320;   // HuskyLens 2 resolution is 640
+
+// ------ Distance (body-box width in px). TUNE these ------
+constexpr int  SLOW_START_W = 300;    // start slowing down here
+constexpr int  STOP_WIDTH   = 600;    // too close: stop (and peck)
+constexpr int  RESUME_WIDTH = 550;    // must back off below this to count as "not too close"
+
+// ------ Glitch filter ------
+constexpr float FILTER_ALPHA   = 0.35f;
+constexpr int   MAX_WIDTH_JUMP = 150;
+constexpr int   MAX_X_JUMP     = 200;
+constexpr int   MAX_REJECTS    = 3;
+
+// ------ Timeout ------
 constexpr unsigned long LOST_TIMEOUT_MS = 500;
-constexpr int  PECK_WIDTH_THRESHOLD = 150;  // face width (px) at ~2 ft, measure and tune
-constexpr bool ANY_FACE = true;   // true: chase any face; false: only faces learned as TARGET_ID
 
 void begin();
-void update();             // call every loop(); only reads the camera
-bool targetVisible();      // seen this frame
-bool targetLost();         // not seen for LOST_TIMEOUT_MS
-int  getTargetXCenter();   // 0 to 640
-int  getTargetWidth();     // bigger = closer
+void update();              // call every loop(); only reads the camera
+
+bool targetVisible();       // a person was seen this frame
+bool targetLost();          // no person for LOST_TIMEOUT_MS
+bool isTooClose();          // stop/peck range, with hysteresis
+int  getTargetXCenter();    // filtered, 0 to 640
+int  getTargetWidth();      // filtered, bigger = closer
 
 } // namespace tracker

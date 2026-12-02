@@ -3,13 +3,13 @@
 
 namespace speed {
 
-constexpr int PIN_MOTOR      = 9;    // moved off pin 3 (audio honk 2 uses 3)
-constexpr int MOTOR_IDLE     = 77;   // ~30%, stopped
-constexpr int MOTOR_MAX      = 117;  // idle + 40, tune
-constexpr int SLOW_START_W   = 80;   // face width where we start slowing down
+constexpr int   PIN_MOTOR     = 9;      // PWM pin (3/5/6 are used by audio, 10/11 by XBee)
+constexpr float IDLE_PERCENT  = 29.0f;  // stopped/idle duty cycle (your old u0, confirm this)
+constexpr float MAX_PERCENT   = 40.0f;  // top speed for now, raise slowly while testing
 
 void begin();
-void stop();
-void driveForWidth(int faceWidth);   // full speed when far, ramps to stop when close
+void setPercent(float percent);   // set duty cycle directly (clamped to IDLE..MAX)
+void stop();                      // back to idle
+void driveForWidth(int w, int slowStartW, int stopW);  // fast when far, slows to idle when close
 
 } // namespace speed
