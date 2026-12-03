@@ -53,6 +53,7 @@ void loop() {
   bool sees  = tracker::targetVisible();
   bool lost  = tracker::targetLost();
   bool close = sees && tracker::isTooClose();
+  bool follow = tracker::canFollow();
 
   // Update the state from the current camera reading.
   switch (state) {
@@ -125,8 +126,8 @@ void loop() {
       break;
 
     case State::TRACK:
-      if (sees && !close) {
-        aimAtTarget();
+      if (sees) aimAtTarget();
+      if (follow) {
         speed::driveForWidth(tracker::getTargetWidth(),
                              tracker::SLOW_START_W,
                              tracker::STOP_WIDTH);
@@ -150,4 +151,36 @@ void loop() {
   }
 
   servo::update();
+
+  static unsigned long lastPrintMs = 0;
+  const unsigned long now = millis();
+
+  if (now - lastPrintMs >= 100) {
+    lastPrintMs = now;
+
+    Serial.print(F(">> Goose state="));
+    switch (state) {
+      case State::IDLE:    Serial.print(F("IDLE"));    break;
+      case State::ACQUIRE: Serial.print(F("ACQUIRE")); break;
+      case State::TRACK:   Serial.print(F("TRACK"));   break;
+      case State::PECK:    Serial.print(F("PECK"));    break;
+      case State::DONE:    Serial.print(F("DONE"));    break;
+      case State::SEARCH:  Serial.print(F("SEARCH"));  break;
+    }
+
+    if (sees) {
+      Serial.print(F(" | Filtered x="));
+      Serial.print(tracker::getTargetXCenter());
+      Serial.print(F(" w="));
+      Serial.print(tracker::getTargetWidth());
+
+      if (close) Serial.print(F(" | TOO CLOSE"));
+    } else {
+      Serial.print(lost ? F(" | NO PERSON") : F(" | PERSON MISSING"));
+    }
+
+    Serial.println((state == State::TRACK && follow)
+                       ? F(" | FOLLOW")
+                       : F(" | STOP"));
+  }
 }

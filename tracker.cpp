@@ -3,12 +3,11 @@
 #include <math.h>
 
 #include <DFRobot_HuskylensV2.h>
-#include <ProtocolV2.h>
-#include <Result.h>
 
 namespace tracker {
 
 #define ALGO ALGORITHM_OBJECT_RECOGNITION
+constexpr unsigned long CAMERA_POLL_MS = 100;
 
 static HuskylensV2 huskylens;
 
@@ -16,15 +15,18 @@ static float filteredX = FRAME_CENTER_X;
 static float filteredW = 0;
 
 static bool initialized = false;
+static bool shouldStop = true;
 static bool tooClose = false;
 static bool visible = false;
 
 static int rejectedFrames = 0;
 static unsigned long lastSeen = 0;
+static unsigned long lastPollFinished = 0;
 
 static void resetTracking() {
   initialized = false;
   rejectedFrames = 0;
+  shouldStop = true;
   tooClose = false;
   filteredX = FRAME_CENTER_X;
   filteredW = 0;
@@ -33,19 +35,24 @@ static void resetTracking() {
 void begin() {
   Wire.begin();
 
+  Serial.println(F("Starting HuskyLens 2..."));
   while (!huskylens.begin(Wire)) {
     Serial.println(F("Can't connect to HuskyLens 2!"));
     delay(500);
   }
 
+  Serial.println(F("HuskyLens 2 connected!"));
   bool ok = huskylens.switchAlgorithm(ALGO);
   Serial.print(F("HuskyLens switchAlgorithm ok? "));
   Serial.println(ok);
 
   delay(1500);   // let the camera finish switching
+  lastPollFinished = millis() - CAMERA_POLL_MS;
 }
 
 void update() {
+  if (millis() - lastPollFinished < CAMERA_POLL_MS) return;
+
   visible = false;
   int rawX = 0;
   int rawW = 0;
@@ -134,8 +141,10 @@ void update() {
 
     // ------ Too-close logic with hysteresis ------
     if (rawW >= STOP_WIDTH) {
+      shouldStop = true;
       tooClose = true;
     } else if (filteredW <= RESUME_WIDTH) {
+      shouldStop = false;
       tooClose = false;
     }
 
@@ -144,21 +153,25 @@ void update() {
       Serial.print(F(" w="));          Serial.print(rawW);
       Serial.print(F(" | Filtered x=")); Serial.print(filteredX, 1);
       Serial.print(F(" w="));          Serial.print(filteredW, 1);
-      Serial.println(tooClose ? F(" | TOO CLOSE") : F(" | FOLLOW"));
+      Serial.println(shouldStop ? F(" | STOP") : F(" | FOLLOW"));
     }
 
   } else {
 
-    if (now - lastSeen >= LOST_TIMEOUT_MS) {
-      resetTracking();
-      if (DEBUG_PRINT) Serial.println(F(">> NO PERSON"));
+    shouldStop = true;
+    if (targetLost()) resetTracking();
+    if (DEBUG_PRINT) {
+      Serial.println(targetLost() ? F(">> NO PERSON - STOP")
+                                  : F(">> PERSON MISSING - STOP"));
     }
   }
+  lastPollFinished = millis();
 }
 
 bool targetVisible() { return visible; }
 bool targetLost()    { return !visible && (millis() - lastSeen >= LOST_TIMEOUT_MS); }
-bool isTooClose()    { return tooClose; }
+bool isTooClose()    { return visible && tooClose; }
+bool canFollow()    { return visible && !shouldStop; }
 int  getTargetXCenter() { return (int)filteredX; }
 int  getTargetWidth()   { return (int)filteredW; }
 
