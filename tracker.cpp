@@ -23,6 +23,22 @@ static int rejectedFrames = 0;
 static unsigned long lastSeen = 0;
 static unsigned long lastPollFinished = 0;
 
+struct PersonBox {
+  int x, y, width, height;
+};
+
+static PersonBox previousBox = {};
+
+static float overlap(const PersonBox &a, const PersonBox &b) {
+  int left = max(a.x - a.width / 2, b.x - b.width / 2);
+  int right = min(a.x + (a.width + 1) / 2, b.x + (b.width + 1) / 2);
+  int top = max(a.y - a.height / 2, b.y - b.height / 2);
+  int bottom = min(a.y + (a.height + 1) / 2, b.y + (b.height + 1) / 2);
+  long intersection = (long)max(0, right - left) * max(0, bottom - top);
+  long combined = (long)a.width * a.height + (long)b.width * b.height;
+  return (float)intersection / (combined - intersection);
+}
+
 static void resetTracking() {
   initialized = false;
   rejectedFrames = 0;
@@ -53,9 +69,10 @@ void begin() {
 void update() {
   if (millis() - lastPollFinished < CAMERA_POLL_MS) return;
 
+  if (targetLost()) resetTracking();
   visible = false;
-  int rawX = 0;
-  int rawW = 0;
+  PersonBox selected = {};
+  float bestOverlap = 0.25f;
 
   huskylens.getResult(ALGO);
 
@@ -74,14 +91,14 @@ void update() {
       if (r == NULL) continue;
 
       int x  = RET_ITEM_NUM(r, Result, xCenter);
+      int y  = RET_ITEM_NUM(r, Result, yCenter);
       int w  = RET_ITEM_NUM(r, Result, width);
+      int h  = RET_ITEM_NUM(r, Result, height);
       int id = RET_ITEM_NUM(r, Result, ID);
 
-      bool isPerson = (id == PERSON_ID) && (w >= MIN_BOX_W);
+      bool isPerson = (id == PERSON_ID) && (w >= MIN_BOX_W) && (h > 0);
 
       if (DEBUG_PRINT) {
-        int y = RET_ITEM_NUM(r, Result, yCenter);
-        int h = RET_ITEM_NUM(r, Result, height);
         Serial.print(F("Detection ")); Serial.print(i);
         Serial.print(F(" | ID="));     Serial.print(id);
         Serial.print(F(" | x="));      Serial.print(x);
@@ -93,19 +110,28 @@ void update() {
 
       if (!isPerson) continue;
 
-      // Select largest person
-      if (!visible || w > rawW) {
-        rawX = x;
-        rawW = w;
-        visible = true;
+      PersonBox candidate = {x, y, w, h};
+      if (initialized) {
+        float score = overlap(previousBox, candidate);
+        if (score <= bestOverlap) continue;
+        bestOverlap = score;
+      } else if (visible) {
+        int distance = abs(x - FRAME_CENTER_X);
+        int selectedDistance = abs(selected.x - FRAME_CENTER_X);
+        if (distance > selectedDistance ||
+            (distance == selectedDistance && w <= selected.width)) continue;
       }
+      selected = candidate;
+      visible = true;
     }
   }
 
   unsigned long now = millis();
 
   if (visible) {
-
+    previousBox = selected;
+    int rawX = selected.x;
+    int rawW = selected.width;
     lastSeen = now;
 
     if (!initialized) {
@@ -158,11 +184,11 @@ void update() {
 
   } else {
 
-    shouldStop = true;
     if (targetLost()) resetTracking();
     if (DEBUG_PRINT) {
       Serial.println(targetLost() ? F(">> NO PERSON - STOP")
-                                  : F(">> PERSON MISSING - STOP"));
+                     : canFollow() ? F(">> PERSON MISSING - HOLDING COURSE")
+                                   : F(">> PERSON MISSING - STOP"));
     }
   }
   lastPollFinished = millis();
@@ -171,7 +197,7 @@ void update() {
 bool targetVisible() { return visible; }
 bool targetLost()    { return !visible && (millis() - lastSeen >= LOST_TIMEOUT_MS); }
 bool isTooClose()    { return visible && tooClose; }
-bool canFollow()    { return visible && !shouldStop; }
+bool canFollow()    { return initialized && !shouldStop && !targetLost(); }
 int  getTargetXCenter() { return (int)filteredX; }
 int  getTargetWidth()   { return (int)filteredW; }
 

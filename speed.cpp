@@ -8,7 +8,7 @@ static int toPwm(float percent) {
 
 void begin() {
   pinMode(PIN_MOTOR, OUTPUT);
-  analogWrite(PIN_MOTOR, toPwm(IDLE_PERCENT));   // idle on boot
+  stop();
 }
 
 void setPercent(float percent) {
@@ -18,7 +18,7 @@ void setPercent(float percent) {
 }
 
 void stop() {
-  analogWrite(PIN_MOTOR, toPwm(IDLE_PERCENT));
+  setPercent(IDLE_PERCENT);
 }
 
 void driveForWidth(int w, int slowStartW, int stopW) {

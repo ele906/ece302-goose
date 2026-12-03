@@ -8,7 +8,10 @@
 
 SoftwareSerial xbee(10, 11); // DOUT -> 10 (Rx), DIN -> 11 (Tx)
 
-enum class State { IDLE, ACQUIRE, TRACK, PECK, DONE, SEARCH };
+enum class State { IDLE, ACQUIRE, TRACK, DONE, SEARCH };
+
+// Enable for a stationary bench test. Send 'p' over USB serial at 115200.
+constexpr bool BENCH_PECK_MODE = false;
 
 const unsigned long DONE_HOLD_MS = 5000;
 const unsigned long SEARCH_TIMEOUT_MS = 10000;
@@ -16,7 +19,6 @@ const unsigned long SEARCH_TIMEOUT_MS = 10000;
 State state = State::IDLE;
 State prevState = State::IDLE;
 unsigned long stateStartMs = 0;
-bool pecked = false;
 
 static void aimAtTarget() {
   int error = tracker::getTargetXCenter() - tracker::FRAME_CENTER_X;
@@ -26,7 +28,6 @@ static void aimAtTarget() {
   } else {
     servo::setSteer(servo::STEER_PWM_u0 + (error / 2));
   }
-  servo::setNeckX(servo::GOOSE_PWM_u0 + (error / 4));
 }
 
 static void centerEverything() {
@@ -39,14 +40,24 @@ void setup() {
   xbee.begin(115200);
 
   speed::begin();
+  speed::stop();
+  servo::begin();
+  if (BENCH_PECK_MODE) return;
+
   tracker::begin();
   audio::begin();
-  servo::begin();
 
   Serial.println(F("Goose Robot Ready!"));
 }
 
 void loop() {
+  if (BENCH_PECK_MODE) {
+    speed::stop();
+    if (Serial.available() && Serial.read() == 'p') servo::triggerPeck();
+    servo::update();
+    return;
+  }
+
   tracker::update();
   audio::update();
 
@@ -63,34 +74,24 @@ void loop() {
 
     case State::ACQUIRE:
       if (lost)       state = State::SEARCH;
-      else if (close) state = State::PECK;
+      else if (close) state = State::DONE;
       else if (sees)  state = State::TRACK;
       break;
 
     case State::TRACK:
       if (lost)       state = State::SEARCH;
-      else if (close) state = State::PECK;
-      break;
-
-    case State::PECK:
-      if (pecked) {
-        if (!servo::isPecking()) state = State::DONE;
-      } else if (lost) {
-        state = State::SEARCH;
-      } else if (sees && !close) {
-        state = State::TRACK;
-      }
+      else if (close) state = State::DONE;
       break;
 
     case State::DONE:
       // Wait for the hold time to pass and the person to leave.
-      if (millis() - stateStartMs > DONE_HOLD_MS && !sees) {
+      if (millis() - stateStartMs > DONE_HOLD_MS && lost) {
         state = State::IDLE;
       }
       break;
 
     case State::SEARCH:
-      if (close)      state = State::PECK;
+      if (close)      state = State::DONE;
       else if (sees)  state = State::TRACK;
       else if (millis() - stateStartMs > SEARCH_TIMEOUT_MS) {
         state = State::IDLE;
@@ -101,11 +102,13 @@ void loop() {
   // Run these actions once when entering a state.
   if (state != prevState) {
     stateStartMs = millis();
-    if (state == State::PECK) pecked = false;
-
     switch (state) {
       case State::ACQUIRE: audio::playSuccess(); break;
       case State::SEARCH:  audio::playHonk2();   break;
+      case State::DONE:
+        speed::stop();
+        audio::playHonk1();
+        break;
       default: break;
     }
 
@@ -136,18 +139,6 @@ void loop() {
       }
       break;
 
-    case State::PECK:
-      speed::stop();
-      if (sees) aimAtTarget();
-
-      if (close && !pecked) {
-        servo::triggerPeck();
-        if (servo::isPecking()) {
-          audio::playHonk1();
-          pecked = true;
-        }
-      }
-      break;
   }
 
   servo::update();
@@ -163,7 +154,6 @@ void loop() {
       case State::IDLE:    Serial.print(F("IDLE"));    break;
       case State::ACQUIRE: Serial.print(F("ACQUIRE")); break;
       case State::TRACK:   Serial.print(F("TRACK"));   break;
-      case State::PECK:    Serial.print(F("PECK"));    break;
       case State::DONE:    Serial.print(F("DONE"));    break;
       case State::SEARCH:  Serial.print(F("SEARCH"));  break;
     }

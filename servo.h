@@ -4,8 +4,8 @@
 namespace servo {
 
 constexpr int STEER_PWM_CHANNEL  = 0;
-constexpr int NECK_Y_PWM_CHANNEL = 1;   // up/down
-constexpr int NECK_X_CHANNEL     = 2;   // left/right
+constexpr int NECK_Y_PWM_CHANNEL = 11;  // PCA9685 up/down
+constexpr int NECK_X_CHANNEL     = 8;   // PCA9685 left/right
 
 // ------ Steering Servo ------
 constexpr int STEER_PWM_u0  = 332;
@@ -13,12 +13,12 @@ constexpr int STEER_PWM_MAX = 250;
 constexpr int STEER_PWM_MIN = 413;
 
 // ------ Goose Neck PWM (both neck servos) ------
-constexpr int GOOSE_PWM_u0  = 295;
-constexpr int GOOSE_PWM_MAX = 107;
-constexpr int GOOSE_PWM_MIN = 520;
+constexpr int GOOSE_PWM_u0  = 300;
+constexpr int GOOSE_PWM_MIN = 250;
+constexpr int GOOSE_PWM_MAX = 350;
 
 // ------ Peck ------
-constexpr int PECK_PWM = 375;                    // neck forward position (tune)
+constexpr int PECK_PWM = GOOSE_PWM_MAX;          // Confirm down direction on the bench.
 constexpr unsigned long PECK_DOWN_MS     = 200;  // time to reach forward position
 constexpr unsigned long PECK_HOLD_MS     = 100;  // stay forward
 constexpr unsigned long PECK_UP_MS       = 250;  // time to return

@@ -4,7 +4,7 @@
 namespace speed {
 
 constexpr int   PIN_MOTOR     = 9;      // PWM pin (3/5/6 are used by audio, 10/11 by XBee)
-constexpr float IDLE_PERCENT  = 29.0f;  // stopped/idle duty cycle (your old u0, confirm this)
+constexpr float IDLE_PERCENT  = 0.0f;  // zero duty cycle stops the motor
 constexpr float MAX_PERCENT   = 40.0f;  // top speed for now, raise slowly while testing
 
 void begin();

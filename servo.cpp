@@ -16,8 +16,8 @@ static unsigned long peckStartMs = 0;
 static unsigned long lastPeckEndMs = 0;
 
 static int clampNeck(int pwmCount) {
-  if (pwmCount < GOOSE_PWM_MAX) pwmCount = GOOSE_PWM_MAX;  // 107
-  if (pwmCount > GOOSE_PWM_MIN) pwmCount = GOOSE_PWM_MIN;  // 520
+  if (pwmCount < GOOSE_PWM_MIN) pwmCount = GOOSE_PWM_MIN;
+  if (pwmCount > GOOSE_PWM_MAX) pwmCount = GOOSE_PWM_MAX;
   return pwmCount;
 }
 
