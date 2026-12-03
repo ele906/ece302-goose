@@ -18,6 +18,8 @@ static bool initialized = false;
 static bool shouldStop = true;
 static bool tooClose = false;
 static bool visible = false;
+static bool proximityBlocked = false;
+static unsigned long lastCrowdedFrame = 0;
 
 static int rejectedFrames = 0;
 static unsigned long lastSeen = 0;
@@ -66,15 +68,21 @@ void begin() {
   lastPollFinished = millis() - CAMERA_POLL_MS;
 }
 
-void update() {
+void clearTarget() {
+  resetTracking();
+  visible = false;
+}
+
+void update(bool allowAcquisition) {
   if (millis() - lastPollFinished < CAMERA_POLL_MS) return;
 
   if (targetLost()) resetTracking();
   visible = false;
   PersonBox selected = {};
   float bestOverlap = 0.25f;
+  int widestPerson = 0;
 
-  huskylens.getResult(ALGO);
+  int resultCount = huskylens.getResult(ALGO);
 
   if (huskylens.available(ALGO)) {
     int n = huskylens.getCachedResultNum(ALGO);
@@ -109,6 +117,8 @@ void update() {
       }
 
       if (!isPerson) continue;
+      widestPerson = max(widestPerson, w);
+      if (!initialized && !allowAcquisition) continue;
 
       PersonBox candidate = {x, y, w, h};
       if (initialized) {
@@ -127,6 +137,14 @@ void update() {
   }
 
   unsigned long now = millis();
+
+  if (widestPerson >= STOP_WIDTH ||
+      (proximityBlocked && widestPerson > RESUME_WIDTH)) {
+    proximityBlocked = true;
+    lastCrowdedFrame = now;
+  } else if (resultCount >= 0 && now - lastCrowdedFrame >= LOST_TIMEOUT_MS) {
+    proximityBlocked = false;
+  }
 
   if (visible) {
     previousBox = selected;
@@ -197,7 +215,8 @@ void update() {
 bool targetVisible() { return visible; }
 bool targetLost()    { return !visible && (millis() - lastSeen >= LOST_TIMEOUT_MS); }
 bool isTooClose()    { return visible && tooClose; }
-bool canFollow()    { return initialized && !shouldStop && !targetLost(); }
+bool personTooClose() { return proximityBlocked; }
+bool canFollow()    { return initialized && !shouldStop && !targetLost() && !personTooClose(); }
 int  getTargetXCenter() { return (int)filteredX; }
 int  getTargetWidth()   { return (int)filteredW; }
 

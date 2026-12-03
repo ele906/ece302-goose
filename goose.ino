@@ -58,7 +58,7 @@ void loop() {
     return;
   }
 
-  tracker::update();
+  tracker::update(state != State::DONE);
   audio::update();
 
   bool sees  = tracker::targetVisible();
@@ -84,8 +84,9 @@ void loop() {
       break;
 
     case State::DONE:
-      // Wait for the hold time to pass and the person to leave.
-      if (millis() - stateStartMs > DONE_HOLD_MS && lost) {
+      // Rearm once the completed target has left or backed out of stop range.
+      if (millis() - stateStartMs >= DONE_HOLD_MS && (lost || (sees && !close))) {
+        tracker::clearTarget();
         state = State::IDLE;
       }
       break;
@@ -129,7 +130,6 @@ void loop() {
       break;
 
     case State::TRACK:
-      if (sees) aimAtTarget();
       if (follow) {
         speed::driveForWidth(tracker::getTargetWidth(),
                              tracker::SLOW_START_W,
@@ -137,6 +137,7 @@ void loop() {
       } else {
         speed::stop();
       }
+      if (sees) aimAtTarget();
       break;
 
   }
@@ -164,11 +165,11 @@ void loop() {
       Serial.print(F(" w="));
       Serial.print(tracker::getTargetWidth());
 
-      if (close) Serial.print(F(" | TOO CLOSE"));
     } else {
       Serial.print(lost ? F(" | NO PERSON") : F(" | PERSON MISSING"));
     }
 
+    if (tracker::personTooClose()) Serial.print(F(" | PERSON TOO CLOSE"));
     Serial.println((state == State::TRACK && follow)
                        ? F(" | FOLLOW")
                        : F(" | STOP"));

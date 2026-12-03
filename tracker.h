@@ -29,11 +29,13 @@ constexpr int   MAX_REJECTS    = 3;
 constexpr unsigned long LOST_TIMEOUT_MS = 3000;
 
 void begin();
-void update();              // call every loop(); polls the camera when due
+void update(bool allowAcquisition);  // poll when due, optionally keep watching only the current target
+void clearTarget();
 
 bool targetVisible();       // a person was seen in the latest camera frame
 bool targetLost();          // no person for LOST_TIMEOUT_MS
 bool isTooClose();          // stop/peck range, with hysteresis
+bool personTooClose();      // any person is blocking forward motion
 bool canFollow();           // tracking permits motion, including brief detection gaps
 int  getTargetXCenter();    // filtered, 0 to 640
 int  getTargetWidth();      // filtered, bigger = closer
