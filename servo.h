@@ -8,9 +8,9 @@ constexpr int NECK_X_CHANNEL     = 8;   // PCA9685 left/right
 
 // ------ Steering Servo ------
 constexpr uint8_t STEERING_PIN = 6;
-constexpr int STEER_LEFT_US = 1500;
+constexpr int STEER_LEFT_US = 1200;
 constexpr int STEER_CENTER_US = 1600;
-constexpr int STEER_RIGHT_US = 1700;
+constexpr int STEER_RIGHT_US = 2000;
 
 // ------ Goose Neck PWM (both neck servos) ------
 constexpr int GOOSE_PWM_u0  = 300;

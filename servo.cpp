@@ -6,9 +6,10 @@
 namespace {
 
 // Timer2 drives D6 at 50 Hz. Timer1 remains available for D9 motor PWM.
-constexpr unsigned long TIMER2_HZ = F_CPU / 128UL;
+constexpr unsigned long TIMER2_HZ = F_CPU / 256UL;
 constexpr uint16_t FRAME_TICKS = TIMER2_HZ / 50;
-constexpr uint8_t SLOT_TICKS = FRAME_TICKS / 10;
+constexpr uint8_t SLOTS_PER_FRAME = 5;
+constexpr uint8_t SLOT_TICKS = FRAME_TICKS / SLOTS_PER_FRAME;
 
 constexpr uint8_t pulseTicks(int pulseUs) {
   return (pulseUs * TIMER2_HZ + 500000UL) / 1000000UL;
@@ -19,8 +20,8 @@ volatile uint8_t steeringTicks = pulseTicks(servo::STEER_CENTER_US);
 } // namespace
 
 ISR(TIMER2_COMPA_vect) {
-  static uint8_t slot = 9;
-  if (++slot == 10) {
+  static uint8_t slot = SLOTS_PER_FRAME - 1;
+  if (++slot == SLOTS_PER_FRAME) {
     slot = 0;
     OCR2B = steeringTicks;
     TIFR2 = _BV(OCF2B);
@@ -62,7 +63,7 @@ void begin() {
   OCR2A = SLOT_TICKS - 1;
   TIFR2 = _BV(OCF2A) | _BV(OCF2B);
   TIMSK2 = _BV(OCIE2A);
-  TCCR2B = _BV(CS22) | _BV(CS20);  // prescale by 128
+  TCCR2B = _BV(CS22) | _BV(CS21);  // prescale by 256
 
   Wire.begin();
   pwm.begin();

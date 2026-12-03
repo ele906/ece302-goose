@@ -15,18 +15,20 @@ constexpr bool BENCH_PECK_MODE = false;
 
 const unsigned long DONE_HOLD_MS = 5000;
 const unsigned long SEARCH_TIMEOUT_MS = 10000;
+constexpr float STEERING_GAIN = 0.5f;
 
 State state = State::IDLE;
 State prevState = State::IDLE;
 unsigned long stateStartMs = 0;
 
 static void aimAtTarget() {
-  int error = tracker::getTargetXCenter() - tracker::FRAME_CENTER_X;
-
-  int pulseUs = servo::STEER_CENTER_US;
-  if (error < -tracker::CENTER_THRESHOLD) pulseUs = servo::STEER_LEFT_US;
-  if (error > tracker::CENTER_THRESHOLD) pulseUs = servo::STEER_RIGHT_US;
-  servo::setSteer(pulseUs);
+  const int error = tracker::getTargetXCenter() - tracker::FRAME_CENTER_X;
+  const int distance = max(0, abs(error) - tracker::CENTER_THRESHOLD);
+  const int usableHalfWidth = tracker::FRAME_CENTER_X - tracker::CENTER_THRESHOLD;
+  const float fraction = min(distance, usableHalfWidth) / (float)usableHalfWidth;
+  const int limitUs = error < 0 ? servo::STEER_LEFT_US : servo::STEER_RIGHT_US;
+  const float deltaUs = fraction * STEERING_GAIN * (limitUs - servo::STEER_CENTER_US);
+  servo::setSteer(servo::STEER_CENTER_US + (int)deltaUs);
 }
 
 static void centerEverything() {
