@@ -3,14 +3,14 @@
 
 namespace servo {
 
-constexpr int STEER_PWM_CHANNEL  = 0;
 constexpr int NECK_Y_PWM_CHANNEL = 11;  // PCA9685 up/down
 constexpr int NECK_X_CHANNEL     = 8;   // PCA9685 left/right
 
 // ------ Steering Servo ------
-constexpr int STEER_PWM_u0  = 332;
-constexpr int STEER_PWM_MAX = 250;
-constexpr int STEER_PWM_MIN = 413;
+constexpr uint8_t STEERING_PIN = 6;
+constexpr int STEER_LEFT_US = 1500;
+constexpr int STEER_CENTER_US = 1600;
+constexpr int STEER_RIGHT_US = 1700;
 
 // ------ Goose Neck PWM (both neck servos) ------
 constexpr int GOOSE_PWM_u0  = 300;
@@ -27,7 +27,7 @@ constexpr unsigned long PECK_COOLDOWN_MS = 1500; // min gap between pecks
 void begin();
 void update();                 // call every loop()
 
-void setSteer(int pwmCount);
+void setSteer(int pulseUs);
 void setNeckX(int pwmCount);   // left/right aim
 void setNeckY(int pwmCount);   // up/down resting position; peck returns here
 

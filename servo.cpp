@@ -1,12 +1,43 @@
 #include "servo.h"
 #include <Wire.h>
 #include <Adafruit_PWMServoDriver.h>
+#include <avr/interrupt.h>
+
+namespace {
+
+// Timer2 drives D6 at 50 Hz. Timer1 remains available for D9 motor PWM.
+constexpr unsigned long TIMER2_HZ = F_CPU / 128UL;
+constexpr uint16_t FRAME_TICKS = TIMER2_HZ / 50;
+constexpr uint8_t SLOT_TICKS = FRAME_TICKS / 10;
+
+constexpr uint8_t pulseTicks(int pulseUs) {
+  return (pulseUs * TIMER2_HZ + 500000UL) / 1000000UL;
+}
+
+volatile uint8_t steeringTicks = pulseTicks(servo::STEER_CENTER_US);
+
+} // namespace
+
+ISR(TIMER2_COMPA_vect) {
+  static uint8_t slot = 9;
+  if (++slot == 10) {
+    slot = 0;
+    OCR2B = steeringTicks;
+    TIFR2 = _BV(OCF2B);
+    digitalWrite(servo::STEERING_PIN, HIGH);
+    TIMSK2 |= _BV(OCIE2B);
+  }
+}
+
+ISR(TIMER2_COMPB_vect) {
+  digitalWrite(servo::STEERING_PIN, LOW);
+  TIMSK2 &= ~_BV(OCIE2B);
+}
 
 namespace servo {
 
 static Adafruit_PWMServoDriver pwm;
 
-static int steerCount = STEER_PWM_u0;
 static int neckXCount = GOOSE_PWM_u0;   // left/right target
 static int neckYRest  = GOOSE_PWM_u0;   // up/down resting position
 static int neckYCount = GOOSE_PWM_u0;   // up/down value actually written
@@ -22,19 +53,27 @@ static int clampNeck(int pwmCount) {
 }
 
 void begin() {
+  pinMode(STEERING_PIN, OUTPUT);
+  digitalWrite(STEERING_PIN, LOW);
+  TIMSK2 = 0;
+  TCCR2B = 0;
+  TCCR2A = _BV(WGM21);
+  TCNT2 = 0;
+  OCR2A = SLOT_TICKS - 1;
+  TIFR2 = _BV(OCF2A) | _BV(OCF2B);
+  TIMSK2 = _BV(OCIE2A);
+  TCCR2B = _BV(CS22) | _BV(CS20);  // prescale by 128
+
   Wire.begin();
   pwm.begin();
   pwm.setPWMFreq(50);
 
-  pwm.setPWM(STEER_PWM_CHANNEL,  0, STEER_PWM_u0);
   pwm.setPWM(NECK_Y_PWM_CHANNEL, 0, GOOSE_PWM_u0);
   pwm.setPWM(NECK_X_CHANNEL,     0, GOOSE_PWM_u0);
 }
 
-void setSteer(int pwmCount) {
-  if (pwmCount < STEER_PWM_MAX) pwmCount = STEER_PWM_MAX;  // 250
-  if (pwmCount > STEER_PWM_MIN) pwmCount = STEER_PWM_MIN;  // 413
-  steerCount = pwmCount;
+void setSteer(int pulseUs) {
+  steeringTicks = pulseTicks(constrain(pulseUs, STEER_LEFT_US, STEER_RIGHT_US));
 }
 
 void setNeckX(int pwmCount) { neckXCount = clampNeck(pwmCount); }
@@ -66,7 +105,6 @@ static void servicePeck() {
 
 void update() {
   servicePeck();
-  pwm.setPWM(STEER_PWM_CHANNEL,  0, steerCount);
   pwm.setPWM(NECK_Y_PWM_CHANNEL, 0, neckYCount);
   pwm.setPWM(NECK_X_CHANNEL,     0, neckXCount);
 }

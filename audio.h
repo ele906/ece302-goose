@@ -8,7 +8,7 @@ constexpr int PIN_HONK_1  = 2;   // -> #0 (T00.WAV)
 constexpr int PIN_HONK_2  = 3;   // -> #1 (T01.WAV)
 constexpr int PIN_HONK_3  = 4;   // -> #2 (T02.WAV)
 constexpr int PIN_HONK_4  = 5;   // -> #3 (T03.WAV)
-constexpr int PIN_SUCCESS = 6;   // -> #4 (T04.WAV) (The "success ding")
+constexpr int PIN_SUCCESS = 7;   // -> #4 (T04.WAV); D6 is steering
 
 constexpr unsigned long TRIGGER_PULSE_MS = 150;
 

@@ -23,15 +23,14 @@ unsigned long stateStartMs = 0;
 static void aimAtTarget() {
   int error = tracker::getTargetXCenter() - tracker::FRAME_CENTER_X;
 
-  if (abs(error) <= tracker::CENTER_THRESHOLD) {
-    servo::setSteer(servo::STEER_PWM_u0);
-  } else {
-    servo::setSteer(servo::STEER_PWM_u0 + (error / 2));
-  }
+  int pulseUs = servo::STEER_CENTER_US;
+  if (error < -tracker::CENTER_THRESHOLD) pulseUs = servo::STEER_LEFT_US;
+  if (error > tracker::CENTER_THRESHOLD) pulseUs = servo::STEER_RIGHT_US;
+  servo::setSteer(pulseUs);
 }
 
 static void centerEverything() {
-  servo::setSteer(servo::STEER_PWM_u0);
+  servo::setSteer(servo::STEER_CENTER_US);
   servo::setNeckX(servo::GOOSE_PWM_u0);
 }
 
