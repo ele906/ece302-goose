@@ -5,7 +5,7 @@
 
 namespace {
 
-// Timer2 drives D6 at 50 Hz. Timer1 remains available for D9 motor PWM.
+// Timer2 schedules both 50 Hz steering pulses. Timer1 drives D9 motor PWM.
 constexpr unsigned long TIMER2_HZ = F_CPU / 256UL;
 constexpr uint16_t FRAME_TICKS = TIMER2_HZ / 50;
 constexpr uint8_t SLOTS_PER_FRAME = 5;
@@ -25,13 +25,15 @@ ISR(TIMER2_COMPA_vect) {
     slot = 0;
     OCR2B = steeringTicks;
     TIFR2 = _BV(OCF2B);
-    digitalWrite(servo::STEERING_PIN, HIGH);
+    digitalWrite(servo::STEERING_PIN_1, HIGH);
+    digitalWrite(servo::STEERING_PIN_2, HIGH);
     TIMSK2 |= _BV(OCIE2B);
   }
 }
 
 ISR(TIMER2_COMPB_vect) {
-  digitalWrite(servo::STEERING_PIN, LOW);
+  digitalWrite(servo::STEERING_PIN_1, LOW);
+  digitalWrite(servo::STEERING_PIN_2, LOW);
   TIMSK2 &= ~_BV(OCIE2B);
 }
 
@@ -54,8 +56,10 @@ static int clampNeck(int pwmCount) {
 }
 
 void begin() {
-  pinMode(STEERING_PIN, OUTPUT);
-  digitalWrite(STEERING_PIN, LOW);
+  pinMode(STEERING_PIN_1, OUTPUT);
+  pinMode(STEERING_PIN_2, OUTPUT);
+  digitalWrite(STEERING_PIN_1, LOW);
+  digitalWrite(STEERING_PIN_2, LOW);
   TIMSK2 = 0;
   TCCR2B = 0;
   TCCR2A = _BV(WGM21);

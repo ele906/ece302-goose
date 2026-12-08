@@ -1,16 +1,14 @@
 #include <Wire.h>
-#include <SoftwareSerial.h>
+#include <string.h>
 
 #include "servo.h"
 #include "tracker.h"
 #include "audio.h"
 #include "speed.h"
 
-SoftwareSerial xbee(10, 11); // DOUT -> 10 (Rx), DIN -> 11 (Tx)
-
 enum class State { IDLE, ACQUIRE, TRACK, DONE, SEARCH };
 
-// Enable for a stationary bench test. Send 'p' over USB serial at 115200.
+// Enable to test without camera tracking or motor movement.
 constexpr bool BENCH_PECK_MODE = false;
 
 const unsigned long DONE_HOLD_MS = 5000;
@@ -36,31 +34,61 @@ static void centerEverything() {
   servo::setNeckX(servo::GOOSE_PWM_u0);
 }
 
+static void handleSerialCommands() {
+  static char command[sizeof("honk2")];
+  static uint8_t length = 0;
+  static bool overflow = false;
+
+  while (Serial.available()) {
+    const char input = Serial.read();
+    if (input == '\r' || input == '\n') {
+      if (!overflow && length > 0) {
+        command[length] = '\0';
+        if (strcmp(command, "honk") == 0 || strcmp(command, "honk1") == 0) {
+          audio::playHonk1();
+          Serial.println(F("Honk 1 requested on D7"));
+        } else if (strcmp(command, "honk2") == 0) {
+          audio::playHonk2();
+          Serial.println(F("Honk 2 requested on D8"));
+        }
+      }
+      length = 0;
+      overflow = false;
+    } else if (BENCH_PECK_MODE && input == 'p' && length == 0 && !overflow) {
+      servo::triggerPeck();
+    } else if (length < sizeof(command) - 1) {
+      command[length++] = input;
+    } else {
+      overflow = true;
+    }
+  }
+}
+
 void setup() {
   Serial.begin(115200);
-  xbee.begin(115200);
 
   speed::begin();
   speed::stop();
   servo::begin();
+  audio::begin();
   if (BENCH_PECK_MODE) return;
 
   tracker::begin();
-  audio::begin();
 
   Serial.println(F("Goose Robot Ready!"));
 }
 
 void loop() {
+  audio::update();
+  handleSerialCommands();
+
   if (BENCH_PECK_MODE) {
     speed::stop();
-    if (Serial.available() && Serial.read() == 'p') servo::triggerPeck();
     servo::update();
     return;
   }
 
   tracker::update(state != State::DONE);
-  audio::update();
 
   bool sees  = tracker::targetVisible();
   bool lost  = tracker::targetLost();
@@ -105,7 +133,6 @@ void loop() {
   if (state != prevState) {
     stateStartMs = millis();
     switch (state) {
-      case State::ACQUIRE: audio::playSuccess(); break;
       case State::SEARCH:  audio::playHonk2();   break;
       case State::DONE:
         speed::stop();

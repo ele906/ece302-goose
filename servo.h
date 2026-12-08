@@ -6,8 +6,9 @@ namespace servo {
 constexpr int NECK_Y_PWM_CHANNEL = 11;  // PCA9685 up/down
 constexpr int NECK_X_CHANNEL     = 8;   // PCA9685 left/right
 
-// ------ Steering Servo ------
-constexpr uint8_t STEERING_PIN = 6;
+// ------ Steering Servos ------
+constexpr uint8_t STEERING_PIN_1 = 10;
+constexpr uint8_t STEERING_PIN_2 = 11;
 constexpr int STEER_LEFT_US = 1200;
 constexpr int STEER_CENTER_US = 1600;
 constexpr int STEER_RIGHT_US = 2000;
