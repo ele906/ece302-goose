@@ -81,10 +81,11 @@ void update(bool allowAcquisition) {
   PersonBox selected = {};
   float bestOverlap = 0.25f;
   int widestPerson = 0;
+  int secondWidestPerson = 0;
 
   int resultCount = huskylens.getResult(ALGO);
 
-  if (huskylens.available(ALGO)) {
+  if (resultCount >= 0 && huskylens.available(ALGO)) {
     int n = huskylens.getCachedResultNum(ALGO);
 
     if (DEBUG_PRINT) {
@@ -117,8 +118,15 @@ void update(bool allowAcquisition) {
       }
 
       if (!isPerson) continue;
-      widestPerson = max(widestPerson, w);
+      if (w >= widestPerson) {
+        secondWidestPerson = widestPerson;
+        widestPerson = w;
+      } else {
+        secondWidestPerson = max(secondWidestPerson, w);
+      }
       if (!initialized && !allowAcquisition) continue;
+      // A person already in stop range blocks motion without becoming the target.
+      if (!initialized && w >= STOP_WIDTH) continue;
 
       PersonBox candidate = {x, y, w, h};
       if (initialized) {
@@ -138,8 +146,10 @@ void update(bool allowAcquisition) {
 
   unsigned long now = millis();
 
-  if (widestPerson >= STOP_WIDTH ||
-      (proximityBlocked && widestPerson > RESUME_WIDTH)) {
+  const int widestOtherPerson = visible && selected.width == widestPerson
+                                  ? secondWidestPerson : widestPerson;
+  if (widestOtherPerson >= STOP_WIDTH ||
+      (proximityBlocked && widestOtherPerson > RESUME_WIDTH)) {
     proximityBlocked = true;
     lastCrowdedFrame = now;
   } else if (resultCount >= 0 && now - lastCrowdedFrame >= LOST_TIMEOUT_MS) {
@@ -205,8 +215,7 @@ void update(bool allowAcquisition) {
     if (targetLost()) resetTracking();
     if (DEBUG_PRINT) {
       Serial.println(targetLost() ? F(">> NO PERSON - STOP")
-                     : canFollow() ? F(">> PERSON MISSING - HOLDING COURSE")
-                                   : F(">> PERSON MISSING - STOP"));
+                                  : F(">> PERSON MISSING - STOP"));
     }
   }
   lastPollFinished = millis();
@@ -216,7 +225,7 @@ bool targetVisible() { return visible; }
 bool targetLost()    { return !visible && (millis() - lastSeen >= LOST_TIMEOUT_MS); }
 bool isTooClose()    { return visible && tooClose; }
 bool personTooClose() { return proximityBlocked; }
-bool canFollow()    { return initialized && !shouldStop && !targetLost() && !personTooClose(); }
+bool canFollow()    { return visible && initialized && !shouldStop && !personTooClose(); }
 int  getTargetXCenter() { return (int)filteredX; }
 int  getTargetWidth()   { return (int)filteredW; }
 

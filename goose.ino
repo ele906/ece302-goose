@@ -13,7 +13,8 @@ constexpr bool BENCH_PECK_MODE = false;
 
 const unsigned long DONE_HOLD_MS = 5000;
 const unsigned long SEARCH_TIMEOUT_MS = 10000;
-constexpr float STEERING_GAIN = 0.5f;
+constexpr float STEERING_GAIN = 1.0f;
+constexpr uint8_t PECKS_PER_STOP = 2;
 
 State state = State::IDLE;
 State prevState = State::IDLE;
@@ -23,10 +24,15 @@ static void aimAtTarget() {
   const int error = tracker::getTargetXCenter() - tracker::FRAME_CENTER_X;
   const int distance = max(0, abs(error) - tracker::CENTER_THRESHOLD);
   const int usableHalfWidth = tracker::FRAME_CENTER_X - tracker::CENTER_THRESHOLD;
-  const float fraction = min(distance, usableHalfWidth) / (float)usableHalfWidth;
-  const int limitUs = error < 0 ? servo::STEER_LEFT_US : servo::STEER_RIGHT_US;
-  const float deltaUs = fraction * STEERING_GAIN * (limitUs - servo::STEER_CENTER_US);
+  const float fraction = STEERING_GAIN * min(distance, usableHalfWidth) /
+                         (float)usableHalfWidth;
+  const bool turnLeft = error < 0;
+  const int limitUs = turnLeft ? servo::STEER_LEFT_US : servo::STEER_RIGHT_US;
+  const int neckLimit = turnLeft ? servo::GOOSE_PWM_MAX : servo::GOOSE_PWM_MIN;
+  const float deltaUs = fraction * (limitUs - servo::STEER_CENTER_US);
   servo::setSteer(servo::STEER_CENTER_US + (int)deltaUs);
+  servo::setNeckX(servo::GOOSE_PWM_u0 +
+                  (int)(fraction * (neckLimit - servo::GOOSE_PWM_u0)));
 }
 
 static void centerEverything() {
@@ -93,7 +99,7 @@ void loop() {
   bool sees  = tracker::targetVisible();
   bool lost  = tracker::targetLost();
   bool close = sees && tracker::isTooClose();
-  bool follow = tracker::canFollow();
+  const bool blockedByOtherPerson = tracker::personTooClose();
 
   // Update the state from the current camera reading.
   switch (state) {
@@ -129,20 +135,40 @@ void loop() {
       break;
   }
 
+  static bool wasBlockedByOtherPerson = false;
+  static uint8_t pecksRemaining = 0;
+  if (state != State::DONE && blockedByOtherPerson && !wasBlockedByOtherPerson) {
+    pecksRemaining = PECKS_PER_STOP;
+  }
+  wasBlockedByOtherPerson = blockedByOtherPerson;
+
   // Run these actions once when entering a state.
   if (state != prevState) {
     stateStartMs = millis();
     switch (state) {
-      case State::SEARCH:  audio::playHonk2();   break;
       case State::DONE:
-        speed::stop();
-        audio::playHonk1();
+        pecksRemaining = PECKS_PER_STOP;
         break;
       default: break;
     }
 
     prevState = state;
   }
+
+  if (pecksRemaining > 0 && !servo::isPecking()) {
+    speed::stop();
+    servo::triggerPeck();
+    if (servo::isPecking()) {
+      audio::playHonk1();
+      --pecksRemaining;
+    }
+  }
+
+  const bool following = state == State::TRACK && tracker::canFollow() &&
+                         pecksRemaining == 0 && !servo::isPecking();
+  static bool wasFollowing = false;
+  if (following && !wasFollowing) audio::playHonk2();
+  wasFollowing = following;
 
   // Send motor, steering, and neck commands.
   switch (state) {
@@ -158,7 +184,7 @@ void loop() {
       break;
 
     case State::TRACK:
-      if (follow) {
+      if (following) {
         speed::driveForWidth(tracker::getTargetWidth(),
                              tracker::SLOW_START_W,
                              tracker::STOP_WIDTH);
@@ -194,12 +220,15 @@ void loop() {
       Serial.print(tracker::getTargetWidth());
 
     } else {
-      Serial.print(lost ? F(" | NO PERSON") : F(" | PERSON MISSING"));
+      Serial.print(lost ? F(" | NO TRACKED PERSON") : F(" | TRACKED PERSON MISSING"));
     }
 
-    if (tracker::personTooClose()) Serial.print(F(" | PERSON TOO CLOSE"));
-    Serial.println((state == State::TRACK && follow)
-                       ? F(" | FOLLOW")
-                       : F(" | STOP"));
+    if (state == State::DONE) {
+      Serial.println(F(" | STOP: TRACKED PERSON IN PECK RANGE"));
+    } else if (blockedByOtherPerson) {
+      Serial.println(F(" | STOP: ANOTHER PERSON IS TOO CLOSE"));
+    } else {
+      Serial.println(following ? F(" | FOLLOW") : F(" | STOP"));
+    }
   }
 }

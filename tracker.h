@@ -4,7 +4,7 @@
 namespace tracker {
 
 // ------ Debug ------
-constexpr bool DEBUG_PRINT = true;   // true: print every detection (slows the loop)
+constexpr bool DEBUG_PRINT = false;  // true: print every detection (slows the loop)
 
 // ------ Person filter ------
 constexpr int  PERSON_ID = 1;         // ID the camera gave "person" when you learned it
@@ -35,8 +35,8 @@ void clearTarget();
 bool targetVisible();       // a person was seen in the latest camera frame
 bool targetLost();          // no person for LOST_TIMEOUT_MS
 bool isTooClose();          // stop/peck range, with hysteresis
-bool personTooClose();      // any person is blocking forward motion
-bool canFollow();           // tracking permits motion, including brief detection gaps
+bool personTooClose();      // someone other than the tracked person is blocking motion
+bool canFollow();           // the latest camera reading permits forward motion
 int  getTargetXCenter();    // filtered, 0 to 640
 int  getTargetWidth();      // filtered, bigger = closer
 

@@ -3,12 +3,11 @@
 
 namespace servo {
 
-constexpr int NECK_Y_PWM_CHANNEL = 11;  // PCA9685 up/down
-constexpr int NECK_X_CHANNEL     = 8;   // PCA9685 left/right
+constexpr uint8_t NECK_Y_PIN = 11;      // Arduino D11, up/down
+constexpr uint8_t NECK_X_PIN = 10;      // Arduino D10, left/right
 
-// ------ Steering Servos ------
-constexpr uint8_t STEERING_PIN_1 = 10;
-constexpr uint8_t STEERING_PIN_2 = 11;
+// ------ Steering ------
+constexpr uint8_t STEERING_PIN = 5;
 constexpr int STEER_LEFT_US = 1200;
 constexpr int STEER_CENTER_US = 1600;
 constexpr int STEER_RIGHT_US = 2000;
