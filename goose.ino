@@ -1,24 +1,53 @@
+#include <SoftwareSerial.h>
 #include <Wire.h>
 #include <string.h>
 
 #include "servo.h"
 #include "tracker.h"
 #include "audio.h"
-#include "speed.h"
+#include "speed_control.h"
 
-enum class State { IDLE, ACQUIRE, TRACK, DONE, SEARCH };
+enum class State { IDLE, ACQUIRE, TRACK, COOLDOWN, DONE, SEARCH };
 
 // Enable to test without camera tracking or motor movement.
 constexpr bool BENCH_PECK_MODE = false;
+// Enable Hall-sensor speed control. When false, D9 stays low.
+constexpr bool SPEED_CONTROL_ACTIVATED = true;
+
+constexpr byte XBEE_RX_PIN = 2;  // Arduino D2 receives from XBee DOUT (green).
+constexpr byte XBEE_TX_PIN = 3;  // Arduino D3 sends to XBee DIN (white).
+constexpr unsigned long USB_BAUD = 115200;
+constexpr unsigned long XBEE_BAUD = 115200;
+SoftwareSerial xbee(XBEE_RX_PIN, XBEE_TX_PIN);
+
+class TelemetryOutput : public Print {
+ public:
+  size_t write(uint8_t value) override {
+    const size_t written = Serial.write(value);
+    xbee.write(value);
+    return written;
+  }
+};
+
+static TelemetryOutput telemetry;
 
 const unsigned long DONE_HOLD_MS = 5000;
 const unsigned long SEARCH_TIMEOUT_MS = 10000;
+constexpr unsigned long TARGET_DROPOUT_PAUSE_MS = 250;
+constexpr unsigned long POST_PECK_COOLDOWN_MS = 3000;
 constexpr float STEERING_GAIN = 1.0f;
+constexpr int NECK_X_TRAVEL = 35;    // Position counts from center in either direction.
+constexpr int NECK_X_DEADBAND = 7;   // Minimum change between tracking commands.
 constexpr uint8_t PECKS_PER_STOP = 2;
+constexpr unsigned long FOLLOW_HONK_COOLDOWN_MS = 3000;
+constexpr unsigned long IDLE_HONK_MIN_MS = 6000;
+constexpr unsigned long IDLE_HONK_MAX_MS = 12000;
 
 State state = State::IDLE;
 State prevState = State::IDLE;
 unsigned long stateStartMs = 0;
+unsigned long cooldownDurationMs = 0;
+static int neckXPosition = servo::GOOSE_PWM_u0;
 
 static void aimAtTarget() {
   const int error = tracker::getTargetXCenter() - tracker::FRAME_CENTER_X;
@@ -28,16 +57,26 @@ static void aimAtTarget() {
                          (float)usableHalfWidth;
   const bool turnLeft = error < 0;
   const int limitUs = turnLeft ? servo::STEER_LEFT_US : servo::STEER_RIGHT_US;
-  const int neckLimit = turnLeft ? servo::GOOSE_PWM_MAX : servo::GOOSE_PWM_MIN;
   const float deltaUs = fraction * (limitUs - servo::STEER_CENTER_US);
   servo::setSteer(servo::STEER_CENTER_US + (int)deltaUs);
-  servo::setNeckX(servo::GOOSE_PWM_u0 +
-                  (int)(fraction * (neckLimit - servo::GOOSE_PWM_u0)));
+
+  const int neckTravel = map(constrain(distance, 0, usableHalfWidth),
+                             0, usableHalfWidth, 0, NECK_X_TRAVEL);
+  const int desiredNeckX = servo::GOOSE_PWM_u0 +
+                           (turnLeft ? neckTravel : -neckTravel);
+  if (abs(desiredNeckX - neckXPosition) >= NECK_X_DEADBAND ||
+      (neckTravel == 0 && neckXPosition != servo::GOOSE_PWM_u0)) {
+    neckXPosition = desiredNeckX;
+    servo::setNeckX(neckXPosition);
+  }
 }
 
 static void centerEverything() {
   servo::setSteer(servo::STEER_CENTER_US);
-  servo::setNeckX(servo::GOOSE_PWM_u0);
+  if (neckXPosition != servo::GOOSE_PWM_u0) {
+    neckXPosition = servo::GOOSE_PWM_u0;
+    servo::setNeckX(neckXPosition);
+  }
 }
 
 static void handleSerialCommands() {
@@ -70,26 +109,49 @@ static void handleSerialCommands() {
   }
 }
 
-void setup() {
-  Serial.begin(115200);
+static void handleXBee() {
+  static char line[64];
+  static size_t length = 0;
 
-  speed::begin();
-  speed::stop();
+  while (xbee.available()) {
+    const char input = xbee.read();
+    if (input == '\r') {  // PuTTY sends CR when Enter is pressed.
+      xbee.write(reinterpret_cast<const uint8_t *>(line), length);
+      xbee.print("\r\n");
+      length = 0;
+    } else if (input != '\n' && length < sizeof(line)) {
+      line[length++] = input;
+    }
+  }
+}
+
+void setup() {
+  Serial.begin(USB_BAUD);
+  xbee.begin(XBEE_BAUD);
+  telemetry.println(F("XBee bridge ready. Type a message and click Send."));
+
+  if (SPEED_CONTROL_ACTIVATED && !BENCH_PECK_MODE) {
+    speed_control::begin(telemetry);
+  } else {
+    digitalWrite(speed_control::MOTOR_PWM_PIN, LOW);
+    pinMode(speed_control::MOTOR_PWM_PIN, OUTPUT);
+  }
   servo::begin();
   audio::begin();
   if (BENCH_PECK_MODE) return;
 
-  tracker::begin();
+  tracker::begin(telemetry);
+  randomSeed(micros());
 
-  Serial.println(F("Goose Robot Ready!"));
+  telemetry.println(F("Goose Robot Ready!"));
 }
 
 void loop() {
   audio::update();
   handleSerialCommands();
+  handleXBee();
 
   if (BENCH_PECK_MODE) {
-    speed::stop();
     servo::update();
     return;
   }
@@ -100,6 +162,8 @@ void loop() {
   bool lost  = tracker::targetLost();
   bool close = sees && tracker::isTooClose();
   const bool blockedByOtherPerson = tracker::personTooClose();
+  static bool wasBlockedByOtherPerson = false;
+  static uint8_t pecksRemaining = 0;
 
   // Update the state from the current camera reading.
   switch (state) {
@@ -114,15 +178,32 @@ void loop() {
       break;
 
     case State::TRACK:
-      if (lost)       state = State::SEARCH;
-      else if (close) state = State::DONE;
+      if (!sees) {
+        cooldownDurationMs = TARGET_DROPOUT_PAUSE_MS;
+        state = State::COOLDOWN;
+      } else if (close) {
+        state = State::DONE;
+      }
+      break;
+
+    case State::COOLDOWN:
+      if (close) {
+        state = State::DONE;
+      } else if (millis() - stateStartMs >= cooldownDurationMs) {
+        if (sees)      state = State::TRACK;
+        else if (lost) state = State::SEARCH;
+      }
       break;
 
     case State::DONE:
       // Rearm once the completed target has left or backed out of stop range.
-      if (millis() - stateStartMs >= DONE_HOLD_MS && (lost || (sees && !close))) {
+      if (millis() - stateStartMs >= DONE_HOLD_MS &&
+          pecksRemaining == 0 && !servo::isPecking() &&
+          (lost || (sees && !close))) {
         tracker::clearTarget();
-        state = State::IDLE;
+        sees = false;
+        cooldownDurationMs = POST_PECK_COOLDOWN_MS;
+        state = State::COOLDOWN;
       }
       break;
 
@@ -135,8 +216,6 @@ void loop() {
       break;
   }
 
-  static bool wasBlockedByOtherPerson = false;
-  static uint8_t pecksRemaining = 0;
   if (state != State::DONE && blockedByOtherPerson && !wasBlockedByOtherPerson) {
     pecksRemaining = PECKS_PER_STOP;
   }
@@ -155,8 +234,11 @@ void loop() {
     prevState = state;
   }
 
+  const bool following = state == State::TRACK && tracker::canFollow() &&
+                         pecksRemaining == 0 && !servo::isPecking();
+  if (SPEED_CONTROL_ACTIVATED) speed_control::update(following, telemetry);
+
   if (pecksRemaining > 0 && !servo::isPecking()) {
-    speed::stop();
     servo::triggerPeck();
     if (servo::isPecking()) {
       audio::playHonk1();
@@ -164,33 +246,29 @@ void loop() {
     }
   }
 
-  const bool following = state == State::TRACK && tracker::canFollow() &&
-                         pecksRemaining == 0 && !servo::isPecking();
   static bool wasFollowing = false;
-  if (following && !wasFollowing) audio::playHonk2();
+  const unsigned long followNowMs = millis();
+  static unsigned long lastFollowHonkMs = followNowMs - FOLLOW_HONK_COOLDOWN_MS;
+  if (following && !wasFollowing &&
+      followNowMs - lastFollowHonkMs >= FOLLOW_HONK_COOLDOWN_MS) {
+    audio::playHonk2();
+    lastFollowHonkMs = followNowMs;
+  }
   wasFollowing = following;
 
-  // Send motor, steering, and neck commands.
+  // Send steering and neck commands.
   switch (state) {
     case State::IDLE:
+    case State::COOLDOWN:
     case State::SEARCH:
     case State::DONE:
-      speed::stop();
       centerEverything();
       break;
 
     case State::ACQUIRE:
-      speed::stop();
       break;
 
     case State::TRACK:
-      if (following) {
-        speed::driveForWidth(tracker::getTargetWidth(),
-                             tracker::SLOW_START_W,
-                             tracker::STOP_WIDTH);
-      } else {
-        speed::stop();
-      }
       if (sees) aimAtTarget();
       break;
 
@@ -200,35 +278,49 @@ void loop() {
 
   static unsigned long lastPrintMs = 0;
   const unsigned long now = millis();
+  static unsigned long idleSinceMs = now;
+  static unsigned long idleHonkDelayMs = random(IDLE_HONK_MIN_MS, IDLE_HONK_MAX_MS);
+
+  if (state != State::IDLE || blockedByOtherPerson ||
+      pecksRemaining > 0 || servo::isPecking()) {
+    idleSinceMs = now;
+  } else if (now - idleSinceMs >= idleHonkDelayMs) {
+    audio::playHonk1();
+    Serial.println(F("Idle honk requested on D7"));
+    idleSinceMs = now;
+    idleHonkDelayMs = random(IDLE_HONK_MIN_MS, IDLE_HONK_MAX_MS);
+  }
 
   if (now - lastPrintMs >= 100) {
     lastPrintMs = now;
 
-    Serial.print(F(">> Goose state="));
+    telemetry.print(F(">> Goose state="));
     switch (state) {
-      case State::IDLE:    Serial.print(F("IDLE"));    break;
-      case State::ACQUIRE: Serial.print(F("ACQUIRE")); break;
-      case State::TRACK:   Serial.print(F("TRACK"));   break;
-      case State::DONE:    Serial.print(F("DONE"));    break;
-      case State::SEARCH:  Serial.print(F("SEARCH"));  break;
+      case State::IDLE:    telemetry.print(F("IDLE"));    break;
+      case State::ACQUIRE: telemetry.print(F("ACQUIRE")); break;
+      case State::TRACK:   telemetry.print(F("TRACK"));   break;
+      case State::COOLDOWN: telemetry.print(F("COOLDOWN")); break;
+      case State::DONE:    telemetry.print(F("DONE"));    break;
+      case State::SEARCH:  telemetry.print(F("SEARCH"));  break;
     }
 
     if (sees) {
-      Serial.print(F(" | Filtered x="));
-      Serial.print(tracker::getTargetXCenter());
-      Serial.print(F(" w="));
-      Serial.print(tracker::getTargetWidth());
+      telemetry.print(F(" | Filtered x="));
+      telemetry.print(tracker::getTargetXCenter());
+      telemetry.print(F(" w="));
+      telemetry.print(tracker::getTargetWidth());
 
     } else {
-      Serial.print(lost ? F(" | NO TRACKED PERSON") : F(" | TRACKED PERSON MISSING"));
+      telemetry.print(lost ? F(" | NO TRACKED PERSON") : F(" | TRACKED PERSON MISSING"));
     }
 
     if (state == State::DONE) {
-      Serial.println(F(" | STOP: TRACKED PERSON IN PECK RANGE"));
+      telemetry.println(close ? F(" | STOP: TRACKED PERSON IN PECK RANGE")
+                           : F(" | STOP: WAITING AFTER PECKS"));
     } else if (blockedByOtherPerson) {
-      Serial.println(F(" | STOP: ANOTHER PERSON IS TOO CLOSE"));
+      telemetry.println(F(" | STOP: UNMATCHED PERSON TOO CLOSE OR RECENTLY BLOCKED"));
     } else {
-      Serial.println(following ? F(" | FOLLOW") : F(" | STOP"));
+      telemetry.println(following ? F(" | FOLLOW") : F(" | STOP"));
     }
   }
 }

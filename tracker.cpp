@@ -7,7 +7,7 @@
 namespace tracker {
 
 #define ALGO ALGORITHM_OBJECT_RECOGNITION
-constexpr unsigned long CAMERA_POLL_MS = 100;
+constexpr unsigned long CAMERA_POLL_MS = 60;
 
 static HuskylensV2 huskylens;
 
@@ -50,19 +50,19 @@ static void resetTracking() {
   filteredW = 0;
 }
 
-void begin() {
+void begin(Print &telemetry) {
   Wire.begin();
 
-  Serial.println(F("Starting HuskyLens 2..."));
+  telemetry.println(F("Starting HuskyLens 2..."));
   while (!huskylens.begin(Wire)) {
-    Serial.println(F("Can't connect to HuskyLens 2!"));
+    telemetry.println(F("Can't connect to HuskyLens 2!"));
     delay(500);
   }
 
-  Serial.println(F("HuskyLens 2 connected!"));
+  telemetry.println(F("HuskyLens 2 connected!"));
   bool ok = huskylens.switchAlgorithm(ALGO);
-  Serial.print(F("HuskyLens switchAlgorithm ok? "));
-  Serial.println(ok);
+  telemetry.print(F("HuskyLens switchAlgorithm ok? "));
+  telemetry.println(ok);
 
   delay(1500);   // let the camera finish switching
   lastPollFinished = millis() - CAMERA_POLL_MS;
@@ -188,8 +188,8 @@ void update(bool allowAcquisition) {
       } else {
 
         rejectedFrames = 0;
-        filteredX += FILTER_ALPHA * (rawX - filteredX);
-        filteredW += FILTER_ALPHA * (rawW - filteredW);
+        filteredX += STEERING_FILTER_ALPHA * (rawX - filteredX);
+        filteredW += WIDTH_FILTER_ALPHA * (rawW - filteredW);
       }
     }
 
