@@ -34,11 +34,11 @@ void update(bool allowAcquisition);  // poll when due, optionally keep watching 
 void clearTarget();
 
 bool targetVisible();       // a person was seen in the latest camera frame
+bool targetRecentlySeen();  // hold the last aim through a brief camera dropout
 bool targetLost();          // no person for LOST_TIMEOUT_MS
 bool isTooClose();          // stop/peck range, with hysteresis
 bool personTooClose();      // someone other than the tracked person is blocking motion
 bool canFollow();           // the latest camera reading permits forward motion
-bool frameHasPerson();      // includes people other than the tracked target
 bool canScanForward();      // requires a recent successful frame without a person
 int  getTargetXCenter();    // filtered, 0 to 640
 int  getTargetWidth();      // filtered, bigger = closer

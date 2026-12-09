@@ -8,6 +8,9 @@ namespace tracker {
 
 #define ALGO ALGORITHM_OBJECT_RECOGNITION
 constexpr unsigned long CAMERA_POLL_MS = 60;
+constexpr unsigned long TARGET_HOLD_MS = 2 * CAMERA_POLL_MS;
+constexpr uint8_t ACQUIRE_FRAMES = 3;
+constexpr float MIN_TARGET_OVERLAP = 0.25f;
 
 static HuskylensV2 huskylens;
 
@@ -32,6 +35,8 @@ struct PersonBox {
 };
 
 static PersonBox previousBox = {};
+static PersonBox pendingBox = {};
+static uint8_t pendingFrames = 0;
 
 static float overlap(const PersonBox &a, const PersonBox &b) {
   int left = max(a.x - a.width / 2, b.x - b.width / 2);
@@ -72,6 +77,7 @@ void begin(Print &telemetry) {
 
 void clearTarget() {
   resetTracking();
+  pendingFrames = 0;
   visible = false;
 }
 
@@ -81,7 +87,7 @@ void update(bool allowAcquisition) {
   if (targetLost()) resetTracking();
   visible = false;
   PersonBox selected = {};
-  float bestOverlap = 0.25f;
+  float bestOverlap = MIN_TARGET_OVERLAP;
   int widestPerson = 0;
   int secondWidestPerson = 0;
 
@@ -136,10 +142,16 @@ void update(bool allowAcquisition) {
         if (score <= bestOverlap) continue;
         bestOverlap = score;
       } else if (visible) {
+        const bool matchesPending = pendingFrames > 0 &&
+                                    overlap(pendingBox, candidate) > MIN_TARGET_OVERLAP;
+        const bool selectedMatchesPending = pendingFrames > 0 &&
+                                            overlap(pendingBox, selected) > MIN_TARGET_OVERLAP;
+        if (selectedMatchesPending && !matchesPending) continue;
         int distance = abs(x - FRAME_CENTER_X);
         int selectedDistance = abs(selected.x - FRAME_CENTER_X);
-        if (distance > selectedDistance ||
-            (distance == selectedDistance && w <= selected.width)) continue;
+        if (matchesPending == selectedMatchesPending &&
+            (distance > selectedDistance ||
+             (distance == selectedDistance && w <= selected.width))) continue;
       }
       selected = candidate;
       visible = true;
@@ -159,17 +171,22 @@ void update(bool allowAcquisition) {
   }
 
   if (visible) {
-    previousBox = selected;
     int rawX = selected.x;
     int rawW = selected.width;
-    lastSeen = now;
 
     if (!initialized) {
-
-      filteredX = rawX;
-      filteredW = rawW;
-      initialized = true;
-      rejectedFrames = 0;
+      if (pendingFrames == 0 || overlap(pendingBox, selected) <= MIN_TARGET_OVERLAP) {
+        pendingFrames = 0;
+      }
+      pendingBox = selected;
+      visible = ++pendingFrames >= ACQUIRE_FRAMES;
+      if (visible) {
+        previousBox = selected;
+        filteredX = rawX;
+        filteredW = rawW;
+        initialized = true;
+        pendingFrames = 0;
+      }
 
     } else {
 
@@ -182,6 +199,7 @@ void update(bool allowAcquisition) {
         rejectedFrames++;
 
         if (rejectedFrames >= MAX_REJECTS) {
+          previousBox = selected;
           filteredX = rawX;
           filteredW = rawW;
           rejectedFrames = 0;
@@ -190,16 +208,18 @@ void update(bool allowAcquisition) {
       } else {
 
         rejectedFrames = 0;
+        previousBox = selected;
         filteredX += STEERING_FILTER_ALPHA * (rawX - filteredX);
         filteredW += WIDTH_FILTER_ALPHA * (rawW - filteredW);
       }
     }
 
+    if (visible) lastSeen = now;
     // ------ Too-close logic with hysteresis ------
-    if (rawW >= STOP_WIDTH) {
+    if (visible && rawW >= STOP_WIDTH) {
       shouldStop = true;
       tooClose = true;
-    } else if (filteredW <= RESUME_WIDTH) {
+    } else if (visible && filteredW <= RESUME_WIDTH) {
       shouldStop = false;
       tooClose = false;
     }
@@ -213,7 +233,8 @@ void update(bool allowAcquisition) {
     }
 
   } else {
-
+    pendingFrames = 0;
+    rejectedFrames = 0;
     if (targetLost()) resetTracking();
     if (DEBUG_PRINT) {
       Serial.println(targetLost() ? F(">> NO PERSON - STOP")
@@ -226,11 +247,11 @@ void update(bool allowAcquisition) {
 }
 
 bool targetVisible() { return visible; }
+bool targetRecentlySeen() { return initialized && millis() - lastSeen < TARGET_HOLD_MS; }
 bool targetLost()    { return !visible && (millis() - lastSeen >= LOST_TIMEOUT_MS); }
 bool isTooClose()    { return visible && tooClose; }
 bool personTooClose() { return proximityBlocked; }
 bool canFollow()    { return visible && initialized && !shouldStop && !personTooClose(); }
-bool frameHasPerson() { return lastFrameHasPerson; }
 bool canScanForward() {
   return lastFrameValid && !lastFrameHasPerson && !personTooClose() &&
          millis() - lastPollFinished < 2 * CAMERA_POLL_MS;

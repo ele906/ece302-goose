@@ -167,9 +167,8 @@ void loop() {
   }
 
   tracker::update(state != State::DONE);
-  if (tracker::frameHasPerson()) lastPersonSeenMs = millis();
-
   bool sees  = tracker::targetVisible();
+  if (sees) lastPersonSeenMs = millis();
   bool lost  = tracker::targetLost();
   bool close = sees && tracker::isTooClose();
   const bool blockedByOtherPerson = tracker::personTooClose();
@@ -189,7 +188,7 @@ void loop() {
       break;
 
     case State::TRACK:
-      if (!sees) {
+      if (!sees && !tracker::targetRecentlySeen()) {
         postPeckCooldown = false;
         state = State::COOLDOWN;
       } else if (close) {
@@ -312,7 +311,7 @@ void loop() {
       break;
 
     case State::TRACK:
-      if (sees) aimAtTarget();
+      if (sees || tracker::targetRecentlySeen()) aimAtTarget();
       break;
 
   }
