@@ -16,8 +16,8 @@ constexpr int  FRAME_CENTER_X   = 320;   // HuskyLens 2 resolution is 640
 
 // ------ Distance (body-box width in px). TUNE these ------
 constexpr int  SLOW_START_W = 300;    // start slowing down here
-constexpr int  STOP_WIDTH   = 600;    // too close: stop (and peck)
-constexpr int  RESUME_WIDTH = 550;    // must back off below this to count as "not too close"
+constexpr int  STOP_WIDTH   = 400;    // cut drive early to leave room to coast
+constexpr int  RESUME_WIDTH = 350;    // back away this far to clear the too-close condition
 
 // ------ Glitch filter ------
 constexpr float STEERING_FILTER_ALPHA = 0.55f;

@@ -38,6 +38,8 @@ constexpr unsigned long POST_PECK_COOLDOWN_MS = 3000;
 constexpr float STEERING_GAIN = 1.0f;
 constexpr int NECK_X_TRAVEL = 35;    // Position counts from center in either direction.
 constexpr int NECK_X_DEADBAND = 7;   // Minimum change between tracking commands.
+constexpr float CRUISE_SPEED_FPS = 2.0f;
+constexpr float APPROACH_SPEED_FPS = 1.0f;
 constexpr uint8_t PECKS_PER_STOP = 2;
 constexpr unsigned long FOLLOW_HONK_COOLDOWN_MS = 3000;
 constexpr unsigned long IDLE_HONK_MIN_MS = 6000;
@@ -236,7 +238,18 @@ void loop() {
 
   const bool following = state == State::TRACK && tracker::canFollow() &&
                          pecksRemaining == 0 && !servo::isPecking();
-  if (SPEED_CONTROL_ACTIVATED) speed_control::update(following, telemetry);
+  if (SPEED_CONTROL_ACTIVATED) {
+    float targetSpeed = 0.0f;
+    if (following) {
+      const int width = constrain(tracker::getTargetWidth(),
+                                  tracker::SLOW_START_W, tracker::STOP_WIDTH);
+      const float approach = (width - tracker::SLOW_START_W) /
+                             (float)(tracker::STOP_WIDTH - tracker::SLOW_START_W);
+      targetSpeed = CRUISE_SPEED_FPS -
+                    approach * (CRUISE_SPEED_FPS - APPROACH_SPEED_FPS);
+    }
+    speed_control::update(targetSpeed, telemetry);
+  }
 
   if (pecksRemaining > 0 && !servo::isPecking()) {
     servo::triggerPeck();

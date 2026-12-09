@@ -13,8 +13,8 @@ constexpr unsigned long MIN_HALL_PERIOD_US = 2000;
 constexpr unsigned long TELEMETRY_INTERVAL_MS = 1000;
 constexpr byte MAGNET_COUNT = 5;
 constexpr float DISTANCE_PER_PULSE_FT = 0.6720f / MAGNET_COUNT;
-constexpr float TARGET_SPEED_FPS = 4.0f;
-constexpr float BASE_DUTY = 27.0f;
+constexpr float BASE_DUTY_PER_FPS = 13.5f;
+constexpr float MAX_DUTY = 35.0f;
 constexpr float KP = 13.0f;
 constexpr float KI = 5.5f;
 constexpr float KD = 0.8f;
@@ -32,7 +32,7 @@ bool hallFault = false;
 unsigned long armedAtUs = 0;
 uint16_t usedHallSample = 0;
 float integral = 0;
-float previousError = 0;
+float previousSpeed = 0;
 float motorDuty = 0;
 unsigned long controlPeriods[MAGNET_COUNT];
 unsigned long controlPeriodSum = 0;
@@ -41,10 +41,10 @@ byte nextControlPeriod = 0;
 unsigned long lastTelemetryAt = 0;
 
 void setMotorDuty(float duty) {
-  duty = constrain(duty, 0.0f, 100.0f);
+  duty = constrain(duty, 0.0f, MAX_DUTY);
   motorDuty = duty;
-  if (duty <= 0.0f || duty >= 100.0f) {
-    digitalWrite(speed_control::MOTOR_PWM_PIN, duty >= 100.0f ? HIGH : LOW);
+  if (duty <= 0.0f) {
+    digitalWrite(speed_control::MOTOR_PWM_PIN, LOW);
     return;
   }
 
@@ -53,7 +53,7 @@ void setMotorDuty(float duty) {
   TCCR1A |= _BV(COM1A1);
 }
 
-void armMotor() {
+void armMotor(float baseDuty) {
   ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
     haveHallEdge = false;
     hallPeriodUs = 0;
@@ -62,15 +62,16 @@ void armMotor() {
   armedAtUs = micros();
   feedbackActive = false;
   integral = 0;
-  previousError = 0;
+  previousSpeed = 0;
   controlPeriodSum = 0;
   controlPeriodCount = 0;
   nextControlPeriod = 0;
   motorArmed = true;
-  setMotorDuty(BASE_DUTY);
+  setMotorDuty(baseDuty);
 }
 
-void applyFeedback(unsigned long periodUs, uint16_t sample) {
+void applyFeedback(unsigned long periodUs, uint16_t sample, float targetSpeedFps,
+                   float baseDuty) {
   // Average the pulse intervals across the magnets.
   if (controlPeriodCount == MAGNET_COUNT) {
     controlPeriodSum -= controlPeriods[nextControlPeriod];
@@ -84,16 +85,16 @@ void applyFeedback(unsigned long periodUs, uint16_t sample) {
   const float controlSpeed = DISTANCE_PER_PULSE_FT * 1000000.0f *
                              controlPeriodCount / controlPeriodSum;
   const float dt = periodUs / 1000000.0f;
-  const float error = TARGET_SPEED_FPS - controlSpeed;
-  const float derivative = feedbackActive ? (error - previousError) / dt : 0;
+  const float error = targetSpeedFps - controlSpeed;
+  const float derivative = feedbackActive ? (previousSpeed - controlSpeed) / dt : 0;
   const float nextIntegral = constrain(integral + error * dt, -50.0f, 50.0f);
-  const float nextDuty = BASE_DUTY + KP * error + KI * nextIntegral + KD * derivative;
-  if ((nextDuty >= 0.0f && nextDuty <= 100.0f) ||
-      (nextDuty > 100.0f && error < 0.0f) || (nextDuty < 0.0f && error > 0.0f)) {
+  const float nextDuty = baseDuty + KP * error + KI * nextIntegral + KD * derivative;
+  if ((nextDuty >= 0.0f && nextDuty <= MAX_DUTY) ||
+      (nextDuty > MAX_DUTY && error < 0.0f) || (nextDuty < 0.0f && error > 0.0f)) {
     integral = nextIntegral;
   }
-  setMotorDuty(BASE_DUTY + KP * error + KI * integral + KD * derivative);
-  previousError = error;
+  setMotorDuty(baseDuty + KP * error + KI * integral + KD * derivative);
+  previousSpeed = controlSpeed;
   usedHallSample = sample;
   feedbackActive = true;
 }
@@ -137,13 +138,15 @@ void begin(Print &telemetry) {
   telemetry.println(F("Hall speed control enabled (D4 Hall, D9 PWM)"));
 }
 
-void update(bool driveRequested, Print &telemetry) {
+void update(float targetSpeedFps, Print &telemetry) {
+  const bool driveRequested = targetSpeedFps > 0.0f;
+  const float baseDuty = BASE_DUTY_PER_FPS * targetSpeedFps;
   if (!driveRequested) {
     if (motorArmed) setMotorDuty(0);
     motorArmed = false;
     hallFault = false;
   } else if (!motorArmed && !hallFault) {
-    armMotor();
+    armMotor(baseDuty);
   }
 
   unsigned long edgeAtUs;
@@ -166,7 +169,9 @@ void update(bool driveRequested, Print &telemetry) {
       setMotorDuty(0);
       telemetry.println(F("Motor stopped: Hall feedback timeout."));
     } else if (speedValid && sample != usedHallSample) {
-      applyFeedback(periodUs, sample);
+      applyFeedback(periodUs, sample, targetSpeedFps, baseDuty);
+    } else if (!feedbackActive) {
+      setMotorDuty(baseDuty);
     }
   }
 
@@ -183,7 +188,7 @@ void update(bool driveRequested, Print &telemetry) {
       telemetry.print(feedbackActive ? F("RUNNING") : F("STARTING"));
     }
     telemetry.print(F(" target_ft_s="));
-    telemetry.print(driveRequested ? TARGET_SPEED_FPS : 0.0f, 2);
+    telemetry.print(targetSpeedFps, 2);
     telemetry.print(F(" speed_ft_s="));
     telemetry.print(speedFps, 2);
     telemetry.print(F(" duty_pct="));
