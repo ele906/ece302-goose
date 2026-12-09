@@ -31,14 +31,19 @@ class TelemetryOutput : public Print {
 
 static TelemetryOutput telemetry;
 
-const unsigned long DONE_HOLD_MS = 5000;
+constexpr unsigned long POST_PECK_PAUSE_MS = 1000;
+constexpr unsigned long NO_PERSON_SCAN_DELAY_MS = 2000;
 const unsigned long SEARCH_TIMEOUT_MS = 10000;
 constexpr unsigned long TARGET_DROPOUT_PAUSE_MS = 250;
-constexpr unsigned long POST_PECK_COOLDOWN_MS = 3000;
+constexpr unsigned long FIRST_ARC_START_MS = 150;
+constexpr unsigned long SCAN_ARC_MS = 1700;
+constexpr unsigned long SCAN_PAUSE_MS = 250;
+constexpr float SCAN_SPEED_FPS = 1.8f;
+constexpr float SCAN_STARTUP_DUTY = 20.0f;
 constexpr float STEERING_GAIN = 1.0f;
 constexpr int NECK_X_TRAVEL = 35;    // Position counts from center in either direction.
 constexpr int NECK_X_DEADBAND = 7;   // Minimum change between tracking commands.
-constexpr float CRUISE_SPEED_FPS = 2.0f;
+constexpr float CRUISE_SPEED_FPS = 2.7f;
 constexpr float APPROACH_SPEED_FPS = 1.0f;
 constexpr uint8_t PECKS_PER_STOP = 2;
 constexpr unsigned long FOLLOW_HONK_COOLDOWN_MS = 3000;
@@ -48,7 +53,9 @@ constexpr unsigned long IDLE_HONK_MAX_MS = 12000;
 State state = State::IDLE;
 State prevState = State::IDLE;
 unsigned long stateStartMs = 0;
-unsigned long cooldownDurationMs = 0;
+static unsigned long donePeckActivityMs = 0;
+static bool postPeckCooldown = false;
+static unsigned long lastPersonSeenMs = 0;
 static int neckXPosition = servo::GOOSE_PWM_u0;
 
 static void aimAtTarget() {
@@ -143,6 +150,7 @@ void setup() {
   if (BENCH_PECK_MODE) return;
 
   tracker::begin(telemetry);
+  lastPersonSeenMs = millis();
   randomSeed(micros());
 
   telemetry.println(F("Goose Robot Ready!"));
@@ -159,6 +167,7 @@ void loop() {
   }
 
   tracker::update(state != State::DONE);
+  if (tracker::frameHasPerson()) lastPersonSeenMs = millis();
 
   bool sees  = tracker::targetVisible();
   bool lost  = tracker::targetLost();
@@ -181,7 +190,7 @@ void loop() {
 
     case State::TRACK:
       if (!sees) {
-        cooldownDurationMs = TARGET_DROPOUT_PAUSE_MS;
+        postPeckCooldown = false;
         state = State::COOLDOWN;
       } else if (close) {
         state = State::DONE;
@@ -191,20 +200,22 @@ void loop() {
     case State::COOLDOWN:
       if (close) {
         state = State::DONE;
-      } else if (millis() - stateStartMs >= cooldownDurationMs) {
+      } else if (postPeckCooldown) {
+        if (sees) state = State::TRACK;
+      } else if (millis() - stateStartMs >= TARGET_DROPOUT_PAUSE_MS) {
         if (sees)      state = State::TRACK;
         else if (lost) state = State::SEARCH;
       }
       break;
 
     case State::DONE:
-      // Rearm once the completed target has left or backed out of stop range.
-      if (millis() - stateStartMs >= DONE_HOLD_MS &&
-          pecksRemaining == 0 && !servo::isPecking() &&
-          (lost || (sees && !close))) {
+      if (pecksRemaining > 0 || servo::isPecking()) {
+        donePeckActivityMs = millis();
+      } else if (millis() - donePeckActivityMs >= POST_PECK_PAUSE_MS &&
+                 (lost || (sees && !close))) {
         tracker::clearTarget();
         sees = false;
-        cooldownDurationMs = POST_PECK_COOLDOWN_MS;
+        postPeckCooldown = true;
         state = State::COOLDOWN;
       }
       break;
@@ -229,6 +240,7 @@ void loop() {
     switch (state) {
       case State::DONE:
         pecksRemaining = PECKS_PER_STOP;
+        donePeckActivityMs = stateStartMs;
         break;
       default: break;
     }
@@ -238,8 +250,26 @@ void loop() {
 
   const bool following = state == State::TRACK && tracker::canFollow() &&
                          pecksRemaining == 0 && !servo::isPecking();
+  const unsigned long scanNow = millis();
+  const bool waitingForTarget = state == State::IDLE || state == State::SEARCH ||
+                                state == State::COOLDOWN;
+  const bool scanRequested = SPEED_CONTROL_ACTIVATED && waitingForTarget &&
+                             ((state == State::COOLDOWN && postPeckCooldown) ||
+                              scanNow - lastPersonSeenMs >= NO_PERSON_SCAN_DELAY_MS);
+  static bool wasScanRequested = false;
+  static unsigned long scanStartMs = 0;
+  if (scanRequested && !wasScanRequested) scanStartMs = scanNow;
+  wasScanRequested = scanRequested;
+  const unsigned long scanElapsed = scanNow - scanStartMs;
+  const bool inArcWindow =
+      scanElapsed >= FIRST_ARC_START_MS &&
+      (scanElapsed - FIRST_ARC_START_MS) % (SCAN_ARC_MS + SCAN_PAUSE_MS) < SCAN_ARC_MS;
+  const bool readyToScan = scanRequested && pecksRemaining == 0 && !servo::isPecking() &&
+                           tracker::canScanForward();
+  const bool scanning = readyToScan && inArcWindow;
+  if (readyToScan) servo::setSteer(servo::STEER_LEFT_US);
   if (SPEED_CONTROL_ACTIVATED) {
-    float targetSpeed = 0.0f;
+    float targetSpeed = scanning ? SCAN_SPEED_FPS : 0.0f;
     if (following) {
       const int width = constrain(tracker::getTargetWidth(),
                                   tracker::SLOW_START_W, tracker::STOP_WIDTH);
@@ -248,7 +278,7 @@ void loop() {
       targetSpeed = CRUISE_SPEED_FPS -
                     approach * (CRUISE_SPEED_FPS - APPROACH_SPEED_FPS);
     }
-    speed_control::update(targetSpeed, telemetry);
+    speed_control::update(targetSpeed, telemetry, scanning ? SCAN_STARTUP_DUTY : 0.0f);
   }
 
   if (pecksRemaining > 0 && !servo::isPecking()) {
@@ -275,7 +305,7 @@ void loop() {
     case State::COOLDOWN:
     case State::SEARCH:
     case State::DONE:
-      centerEverything();
+      if (!readyToScan) centerEverything();
       break;
 
     case State::ACQUIRE:
@@ -332,6 +362,8 @@ void loop() {
                            : F(" | STOP: WAITING AFTER PECKS"));
     } else if (blockedByOtherPerson) {
       telemetry.println(F(" | STOP: UNMATCHED PERSON TOO CLOSE OR RECENTLY BLOCKED"));
+    } else if (scanning) {
+      telemetry.println(F(" | SCAN ARC"));
     } else {
       telemetry.println(following ? F(" | FOLLOW") : F(" | STOP"));
     }

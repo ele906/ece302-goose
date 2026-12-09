@@ -24,6 +24,8 @@ static unsigned long lastCrowdedFrame = 0;
 static int rejectedFrames = 0;
 static unsigned long lastSeen = 0;
 static unsigned long lastPollFinished = 0;
+static bool lastFrameValid = false;
+static bool lastFrameHasPerson = false;
 
 struct PersonBox {
   int x, y, width, height;
@@ -218,6 +220,8 @@ void update(bool allowAcquisition) {
                                   : F(">> PERSON MISSING - STOP"));
     }
   }
+  lastFrameValid = resultCount >= 0;
+  lastFrameHasPerson = widestPerson > 0;
   lastPollFinished = millis();
 }
 
@@ -226,6 +230,11 @@ bool targetLost()    { return !visible && (millis() - lastSeen >= LOST_TIMEOUT_M
 bool isTooClose()    { return visible && tooClose; }
 bool personTooClose() { return proximityBlocked; }
 bool canFollow()    { return visible && initialized && !shouldStop && !personTooClose(); }
+bool frameHasPerson() { return lastFrameHasPerson; }
+bool canScanForward() {
+  return lastFrameValid && !lastFrameHasPerson && !personTooClose() &&
+         millis() - lastPollFinished < 2 * CAMERA_POLL_MS;
+}
 int  getTargetXCenter() { return (int)filteredX; }
 int  getTargetWidth()   { return (int)filteredW; }
 

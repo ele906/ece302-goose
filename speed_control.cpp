@@ -14,6 +14,7 @@ constexpr unsigned long TELEMETRY_INTERVAL_MS = 1000;
 constexpr byte MAGNET_COUNT = 5;
 constexpr float DISTANCE_PER_PULSE_FT = 0.6720f / MAGNET_COUNT;
 constexpr float BASE_DUTY_PER_FPS = 13.5f;
+constexpr float MAX_BASE_DUTY = 27.0f;
 constexpr float MAX_DUTY = 35.0f;
 constexpr float KP = 13.0f;
 constexpr float KI = 5.5f;
@@ -138,15 +139,16 @@ void begin(Print &telemetry) {
   telemetry.println(F("Hall speed control enabled (D4 Hall, D9 PWM)"));
 }
 
-void update(float targetSpeedFps, Print &telemetry) {
+void update(float targetSpeedFps, Print &telemetry, float startupDutyOverride) {
   const bool driveRequested = targetSpeedFps > 0.0f;
-  const float baseDuty = BASE_DUTY_PER_FPS * targetSpeedFps;
+  const float baseDuty = min(BASE_DUTY_PER_FPS * targetSpeedFps, MAX_BASE_DUTY);
+  const float startupDuty = startupDutyOverride > 0.0f ? startupDutyOverride : baseDuty;
   if (!driveRequested) {
     if (motorArmed) setMotorDuty(0);
     motorArmed = false;
     hallFault = false;
   } else if (!motorArmed && !hallFault) {
-    armMotor(baseDuty);
+    armMotor(startupDuty);
   }
 
   unsigned long edgeAtUs;
@@ -171,7 +173,7 @@ void update(float targetSpeedFps, Print &telemetry) {
     } else if (speedValid && sample != usedHallSample) {
       applyFeedback(periodUs, sample, targetSpeedFps, baseDuty);
     } else if (!feedbackActive) {
-      setMotorDuty(baseDuty);
+      setMotorDuty(startupDuty);
     }
   }
 
