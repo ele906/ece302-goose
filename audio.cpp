@@ -1,49 +1,48 @@
 #include "audio.h"
+#include <SoftwareSerial.h>
 
 namespace audio {
 
-struct Channel {
-  int           pin;
-  bool          active;
-  unsigned long startMs;
-};
+constexpr uint8_t RX_PIN = 7;
+constexpr uint8_t TX_PIN = 8;
+constexpr unsigned long BAUD = 115200;
+constexpr unsigned long STARTUP_MS = 3000;
 
-static Channel chHonk1 = { PIN_HONK_1, false, 0 };
-static Channel chHonk2 = { PIN_HONK_2, false, 0 };
+static SoftwareSerial dfSerial(RX_PIN, TX_PIN);
+static unsigned long startedAtMs;
+static bool ready = false;
+static uint8_t pendingTrack = 0;
 
-static void initChannel(Channel &c) {
-  // Let the sound board's pull-up set the idle voltage.
-  pinMode(c.pin, INPUT);
-  digitalWrite(c.pin, LOW);
-  c.active = false;
-}
-
-static void fire(Channel &c) {
-  if (!c.active) {
-    pinMode(c.pin, OUTPUT); // Pull the trigger low.
-    c.active = true;
-    c.startMs = millis();
+static void playTrack(uint8_t track) {
+  if (!ready) {
+    pendingTrack = track;
+    return;
   }
-}
 
-static void service(Channel &c) {
-  if (c.active && (millis() - c.startMs >= TRIGGER_PULSE_MS)) {
-    pinMode(c.pin, INPUT);
-    c.active = false;
-  }
+  dfSerial.print(F("AT+PLAYNUM="));
+  dfSerial.print(track);
+  dfSerial.print(F("\r\n"));
 }
 
 void begin() {
-  initChannel(chHonk1);
-  initChannel(chHonk2);
+  dfSerial.begin(BAUD);
+  dfSerial.stopListening();
+  startedAtMs = millis();
 }
-
-void playHonk1()   { fire(chHonk1); }
-void playHonk2()   { fire(chHonk2); }
 
 void update() {
-  service(chHonk1);
-  service(chHonk2);
+  if (ready || millis() - startedAtMs < STARTUP_MS) return;
+
+  ready = true;
+  if (pendingTrack != 0) {
+    playTrack(pendingTrack);
+    pendingTrack = 0;
+  }
 }
+
+void playHonk1() { playTrack(1); }
+void playHonk2() { playTrack(2); }
+void playLookAround() { playTrack(3); }
+void playSweep() { playTrack(4); }
 
 } // namespace audio

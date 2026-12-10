@@ -32,6 +32,7 @@ void setNeckX(int pwmCount);   // left/right aim
 void setNeckY(int pwmCount);   // up/down resting position; peck returns here
 
 void triggerPeck();            // safe to call every loop
+void cancelPeck();
 bool isPecking();
 
 } // namespace servo

@@ -1,5 +1,6 @@
 #include <SoftwareSerial.h>
 #include <Wire.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "servo.h"
@@ -13,6 +14,8 @@ enum class State { IDLE, ACQUIRE, TRACK, COOLDOWN, DONE, SEARCH };
 constexpr bool BENCH_PECK_MODE = false;
 // Enable Hall-sensor speed control. When false, D9 stays low.
 constexpr bool SPEED_CONTROL_ACTIVATED = true;
+constexpr bool SPARSE_PRINT_STATEMENTS = true;
+constexpr unsigned long STATE_PRINT_INTERVAL_MS = SPARSE_PRINT_STATEMENTS ? 1000 : 100;
 
 constexpr byte XBEE_RX_PIN = 2;  // Arduino D2 receives from XBee DOUT (green).
 constexpr byte XBEE_TX_PIN = 3;  // Arduino D3 sends to XBee DIN (white).
@@ -36,17 +39,19 @@ constexpr unsigned long NO_PERSON_SCAN_DELAY_MS = 2000;
 const unsigned long SEARCH_TIMEOUT_MS = 10000;
 constexpr unsigned long TARGET_DROPOUT_PAUSE_MS = 250;
 constexpr unsigned long FIRST_ARC_START_MS = 150;
-constexpr unsigned long SCAN_ARC_MS = 1700;
+constexpr unsigned long SCAN_ARC_MS = 2200;
 constexpr unsigned long SCAN_PAUSE_MS = 250;
 constexpr float SCAN_SPEED_FPS = 1.8f;
 constexpr float SCAN_STARTUP_DUTY = 20.0f;
 constexpr float STEERING_GAIN = 1.0f;
 constexpr int NECK_X_TRAVEL = 35;    // Position counts from center in either direction.
 constexpr int NECK_X_DEADBAND = 7;   // Minimum change between tracking commands.
-constexpr float CRUISE_SPEED_FPS = 2.7f;
+constexpr float MAX_CRUISE_SPEED_FPS = 3.2f;
+constexpr float MIN_CRUISE_SPEED_FPS = 0.1f;
 constexpr float APPROACH_SPEED_FPS = 1.0f;
 constexpr uint8_t PECKS_PER_STOP = 2;
-constexpr unsigned long FOLLOW_HONK_COOLDOWN_MS = 3000;
+constexpr unsigned long APPROACH_HONK_COOLDOWN_MS = 3000;
+constexpr unsigned long SCAN_SOUND_GAP_MS = 3000;
 constexpr unsigned long IDLE_HONK_MIN_MS = 6000;
 constexpr unsigned long IDLE_HONK_MAX_MS = 12000;
 
@@ -57,6 +62,9 @@ static unsigned long donePeckActivityMs = 0;
 static bool postPeckCooldown = false;
 static unsigned long lastPersonSeenMs = 0;
 static int neckXPosition = servo::GOOSE_PWM_u0;
+static bool stoppedByXBee = false;
+static uint8_t pecksRemaining = 0;
+static float cruiseSpeedFps = MAX_CRUISE_SPEED_FPS;
 
 static void aimAtTarget() {
   const int error = tracker::getTargetXCenter() - tracker::FRAME_CENTER_X;
@@ -88,29 +96,39 @@ static void centerEverything() {
   }
 }
 
+static void handleHonkCommand(const char *command, size_t length, Print &reply) {
+  if ((length != 4 && length != 5) || memcmp(command, "honk", 4) != 0) return;
+
+  const char track = length == 4 ? '1' : command[4];
+  switch (track) {
+    case '1': audio::playHonk1(); break;
+    case '2': audio::playHonk2(); break;
+    case '3': audio::playLookAround(); break;
+    case '4': audio::playSweep(); break;
+    default: return;
+  }
+  reply.print(F("Audio track "));
+  reply.print(track);
+  reply.println(F(" requested"));
+}
+
 static void handleSerialCommands() {
-  static char command[sizeof("honk2")];
+  static char command[5];
   static uint8_t length = 0;
   static bool overflow = false;
 
   while (Serial.available()) {
     const char input = Serial.read();
     if (input == '\r' || input == '\n') {
-      if (!overflow && length > 0) {
-        command[length] = '\0';
-        if (strcmp(command, "honk") == 0 || strcmp(command, "honk1") == 0) {
-          audio::playHonk1();
-          Serial.println(F("Honk 1 requested on D7"));
-        } else if (strcmp(command, "honk2") == 0) {
-          audio::playHonk2();
-          Serial.println(F("Honk 2 requested on D8"));
-        }
-      }
+      if (!overflow) handleHonkCommand(command, length, Serial);
       length = 0;
       overflow = false;
-    } else if (BENCH_PECK_MODE && input == 'p' && length == 0 && !overflow) {
-      servo::triggerPeck();
-    } else if (length < sizeof(command) - 1) {
+    } else if (BENCH_PECK_MODE && !stoppedByXBee && input == 'p' && length == 0 && !overflow) {
+      if (!servo::isPecking()) {
+        servo::triggerPeck();
+        if (servo::isPecking()) audio::playHonk1();
+      }
+    } else if (length < sizeof(command)) {
       command[length++] = input;
     } else {
       overflow = true;
@@ -118,24 +136,83 @@ static void handleSerialCommands() {
   }
 }
 
+static void handleSpeedCommand(const char *value) {
+  char *end;
+  const float requestedSpeed = strtod(value, &end);
+  if (end == value || !(requestedSpeed >= MIN_CRUISE_SPEED_FPS &&
+                        requestedSpeed <= MAX_CRUISE_SPEED_FPS)) {
+    xbee.println(F("Use s <speed in ft/s> from 0.1 to 3.2."));
+    return;
+  }
+  while (*end == ' ' || *end == '\t') ++end;
+  if (*end != '\0') {
+    xbee.println(F("Use s <speed in ft/s> from 0.1 to 3.2."));
+    return;
+  }
+  cruiseSpeedFps = requestedSpeed;
+  xbee.print(F("Follow speed target set to "));
+  xbee.print(cruiseSpeedFps, 2);
+  xbee.println(F(" ft/s."));
+}
+
 static void handleXBee() {
-  static char line[64];
+  static char line[65];
   static size_t length = 0;
+  static bool overflow = false;
 
   while (xbee.available()) {
     const char input = xbee.read();
-    if (input == '\r') {  // PuTTY sends CR when Enter is pressed.
-      xbee.write(reinterpret_cast<const uint8_t *>(line), length);
-      xbee.print("\r\n");
+    if (input == '\r' || input == '\n') {
+      if (input == '\r' || length > 0) {
+        if (length == 4 && memcmp(line, "stop", 4) == 0) {
+          stoppedByXBee = true;
+          if (SPEED_CONTROL_ACTIVATED && !BENCH_PECK_MODE) {
+            speed_control::update(0.0f, Serial);
+          }
+          servo::cancelPeck();
+          centerEverything();
+          xbee.println(F("Goose stopped. Send start to re-enable motion."));
+        } else if (length == 5 && memcmp(line, "start", 5) == 0) {
+          if (stoppedByXBee) {
+            const unsigned long now = millis();
+            tracker::clearTarget();
+            state = State::IDLE;
+            prevState = State::IDLE;
+            stateStartMs = now;
+            lastPersonSeenMs = now;
+            postPeckCooldown = false;
+            pecksRemaining = 0;
+            stoppedByXBee = false;
+            xbee.println(F("Goose started."));
+          } else {
+            xbee.println(F("Goose is already enabled."));
+          }
+        } else if (length >= 2 && line[0] == 's' && (line[1] == ' ' || line[1] == '\t')) {
+          if (overflow || memchr(line, '\0', length)) {
+            xbee.println(F("Invalid speed command."));
+          } else {
+            line[length] = '\0';
+            handleSpeedCommand(line + 2);
+          }
+        } else {
+          handleHonkCommand(line, length, xbee);
+        }
+        xbee.write(reinterpret_cast<const uint8_t *>(line), length);
+        xbee.print("\r\n");
+      }
       length = 0;
-    } else if (input != '\n' && length < sizeof(line)) {
+      overflow = false;
+    } else if (length < sizeof(line) - 1) {
       line[length++] = input;
+    } else {
+      overflow = true;
     }
   }
 }
 
 void setup() {
   Serial.begin(USB_BAUD);
+  audio::begin();
   xbee.begin(XBEE_BAUD);
   telemetry.println(F("XBee bridge ready. Type a message and click Send."));
 
@@ -146,7 +223,6 @@ void setup() {
     pinMode(speed_control::MOTOR_PWM_PIN, OUTPUT);
   }
   servo::begin();
-  audio::begin();
   if (BENCH_PECK_MODE) return;
 
   tracker::begin(telemetry);
@@ -160,6 +236,7 @@ void loop() {
   audio::update();
   handleSerialCommands();
   handleXBee();
+  if (stoppedByXBee) return;
 
   if (BENCH_PECK_MODE) {
     servo::update();
@@ -167,13 +244,14 @@ void loop() {
   }
 
   tracker::update(state != State::DONE);
+  handleXBee();
+  if (stoppedByXBee) return;
   bool sees  = tracker::targetVisible();
   if (sees) lastPersonSeenMs = millis();
   bool lost  = tracker::targetLost();
   bool close = sees && tracker::isTooClose();
   const bool blockedByOtherPerson = tracker::personTooClose();
   static bool wasBlockedByOtherPerson = false;
-  static uint8_t pecksRemaining = 0;
 
   // Update the state from the current camera reading.
   switch (state) {
@@ -266,6 +344,25 @@ void loop() {
   const bool readyToScan = scanRequested && pecksRemaining == 0 && !servo::isPecking() &&
                            tracker::canScanForward();
   const bool scanning = readyToScan && inArcWindow;
+  static bool wasScanning = false;
+  static bool playedLookAround = false;
+  static bool playedSweep = false;
+  static unsigned long lookAroundMs = 0;
+  if (!scanRequested) {
+    playedLookAround = false;
+    playedSweep = false;
+  }
+  if (scanning && !wasScanning) {
+    if (!playedLookAround) {
+      audio::playLookAround();
+      playedLookAround = true;
+      lookAroundMs = scanNow;
+    } else if (!playedSweep && scanNow - lookAroundMs >= SCAN_SOUND_GAP_MS) {
+      audio::playSweep();
+      playedSweep = true;
+    }
+  }
+  wasScanning = scanning;
   if (readyToScan) servo::setSteer(servo::STEER_LEFT_US);
   if (SPEED_CONTROL_ACTIVATED) {
     float targetSpeed = scanning ? SCAN_SPEED_FPS : 0.0f;
@@ -274,8 +371,8 @@ void loop() {
                                   tracker::SLOW_START_W, tracker::STOP_WIDTH);
       const float approach = (width - tracker::SLOW_START_W) /
                              (float)(tracker::STOP_WIDTH - tracker::SLOW_START_W);
-      targetSpeed = CRUISE_SPEED_FPS -
-                    approach * (CRUISE_SPEED_FPS - APPROACH_SPEED_FPS);
+      const float approachSpeedFps = min(cruiseSpeedFps, APPROACH_SPEED_FPS);
+      targetSpeed = cruiseSpeedFps - approach * (cruiseSpeedFps - approachSpeedFps);
     }
     speed_control::update(targetSpeed, telemetry, scanning ? SCAN_STARTUP_DUTY : 0.0f);
   }
@@ -288,15 +385,16 @@ void loop() {
     }
   }
 
-  static bool wasFollowing = false;
-  const unsigned long followNowMs = millis();
-  static unsigned long lastFollowHonkMs = followNowMs - FOLLOW_HONK_COOLDOWN_MS;
-  if (following && !wasFollowing &&
-      followNowMs - lastFollowHonkMs >= FOLLOW_HONK_COOLDOWN_MS) {
+  const bool approaching = following && tracker::getTargetWidth() >= tracker::SLOW_START_W;
+  static bool wasApproaching = false;
+  const unsigned long approachNowMs = millis();
+  static unsigned long lastApproachHonkMs = approachNowMs - APPROACH_HONK_COOLDOWN_MS;
+  if (approaching && !wasApproaching &&
+      approachNowMs - lastApproachHonkMs >= APPROACH_HONK_COOLDOWN_MS) {
     audio::playHonk2();
-    lastFollowHonkMs = followNowMs;
+    lastApproachHonkMs = approachNowMs;
   }
-  wasFollowing = following;
+  wasApproaching = approaching;
 
   // Send steering and neck commands.
   switch (state) {
@@ -328,12 +426,12 @@ void loop() {
     idleSinceMs = now;
   } else if (now - idleSinceMs >= idleHonkDelayMs) {
     audio::playHonk1();
-    Serial.println(F("Idle honk requested on D7"));
+    Serial.println(F("Idle honk requested"));
     idleSinceMs = now;
     idleHonkDelayMs = random(IDLE_HONK_MIN_MS, IDLE_HONK_MAX_MS);
   }
 
-  if (now - lastPrintMs >= 100) {
+  if (now - lastPrintMs >= STATE_PRINT_INTERVAL_MS) {
     lastPrintMs = now;
 
     telemetry.print(F(">> Goose state="));

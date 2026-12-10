@@ -19,12 +19,9 @@ constexpr int  SLOW_START_W = 300;    // start slowing down here
 constexpr int  STOP_WIDTH   = 400;    // cut drive early to leave room to coast
 constexpr int  RESUME_WIDTH = 350;    // back away this far to clear the too-close condition
 
-// ------ Glitch filter ------
+// ------ Tracking smoothing ------
 constexpr float STEERING_FILTER_ALPHA = 0.55f;
 constexpr float WIDTH_FILTER_ALPHA    = 0.35f;
-constexpr int   MAX_WIDTH_JUMP = 150;
-constexpr int   MAX_X_JUMP     = 200;
-constexpr int   MAX_REJECTS    = 3;
 
 // ------ Timeout ------
 constexpr unsigned long LOST_TIMEOUT_MS = 3000;

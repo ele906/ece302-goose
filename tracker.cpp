@@ -1,6 +1,5 @@
 #include "tracker.h"
 #include <Wire.h>
-#include <math.h>
 
 #include <DFRobot_HuskylensV2.h>
 
@@ -24,7 +23,6 @@ static bool visible = false;
 static bool proximityBlocked = false;
 static unsigned long lastCrowdedFrame = 0;
 
-static int rejectedFrames = 0;
 static unsigned long lastSeen = 0;
 static unsigned long lastPollFinished = 0;
 static bool lastFrameValid = false;
@@ -50,7 +48,6 @@ static float overlap(const PersonBox &a, const PersonBox &b) {
 
 static void resetTracking() {
   initialized = false;
-  rejectedFrames = 0;
   shouldStop = true;
   tooClose = false;
   filteredX = FRAME_CENTER_X;
@@ -189,29 +186,9 @@ void update(bool allowAcquisition) {
       }
 
     } else {
-
-      bool glitch =
-        fabsf(rawX - filteredX) > MAX_X_JUMP ||
-        fabsf(rawW - filteredW) > MAX_WIDTH_JUMP;
-
-      if (glitch) {
-
-        rejectedFrames++;
-
-        if (rejectedFrames >= MAX_REJECTS) {
-          previousBox = selected;
-          filteredX = rawX;
-          filteredW = rawW;
-          rejectedFrames = 0;
-        }
-
-      } else {
-
-        rejectedFrames = 0;
-        previousBox = selected;
-        filteredX += STEERING_FILTER_ALPHA * (rawX - filteredX);
-        filteredW += WIDTH_FILTER_ALPHA * (rawW - filteredW);
-      }
+      previousBox = selected;
+      filteredX += STEERING_FILTER_ALPHA * (rawX - filteredX);
+      filteredW += WIDTH_FILTER_ALPHA * (rawW - filteredW);
     }
 
     if (visible) lastSeen = now;
@@ -234,7 +211,6 @@ void update(bool allowAcquisition) {
 
   } else {
     pendingFrames = 0;
-    rejectedFrames = 0;
     if (targetLost()) resetTracking();
     if (DEBUG_PRINT) {
       Serial.println(targetLost() ? F(">> NO PERSON - STOP")

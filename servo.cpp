@@ -99,6 +99,11 @@ void triggerPeck() {
 
 bool isPecking() { return pecking; }
 
+void cancelPeck() {
+  pecking = false;
+  neckYTicks = 0;
+}
+
 static int servicePeck() {
   if (!pecking) return 0;
 
