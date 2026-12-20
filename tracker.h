@@ -7,6 +7,7 @@ namespace tracker {
 constexpr bool DEBUG_PRINT = false;  // true: print every detection (slows the loop)
 
 // ------ Person filter ------
+constexpr bool TWO_FRAME_SCAN_FILTER = true;  // false restores single-frame scanning
 constexpr int  PERSON_ID = 1;         // ID the camera gave "person" when you learned it
 constexpr int  MIN_BOX_W = 40;        // ignore tiny junk boxes
 
@@ -37,6 +38,7 @@ bool isTooClose();          // stop/peck range, with hysteresis
 bool personTooClose();      // someone other than the tracked person is blocking motion
 bool canFollow();           // the latest camera reading permits forward motion
 bool canScanForward();      // requires a recent successful frame without a person
+bool holdScanSteering();
 int  getTargetXCenter();    // filtered, 0 to 640
 int  getTargetWidth();      // filtered, bigger = closer
 

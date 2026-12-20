@@ -7,6 +7,7 @@
 #include "tracker.h"
 #include "audio.h"
 #include "speed_control.h"
+#include "bump.h"
 
 enum class State { IDLE, ACQUIRE, TRACK, COOLDOWN, DONE, SEARCH };
 
@@ -14,6 +15,7 @@ enum class State { IDLE, ACQUIRE, TRACK, COOLDOWN, DONE, SEARCH };
 constexpr bool BENCH_PECK_MODE = false;
 // Enable Hall-sensor speed control. When false, D9 stays low.
 constexpr bool SPEED_CONTROL_ACTIVATED = true;
+constexpr bool BUMP_SENSOR_ON = true;  // A0 LOW stops drive until clear.
 constexpr bool SPARSE_PRINT_STATEMENTS = true;
 constexpr unsigned long STATE_PRINT_INTERVAL_MS = SPARSE_PRINT_STATEMENTS ? 1000 : 100;
 
@@ -212,6 +214,9 @@ static void handleXBee() {
 
 void setup() {
   Serial.begin(USB_BAUD);
+  if (BUMP_SENSOR_ON) {
+    bump::begin();
+  }
   audio::begin();
   xbee.begin(XBEE_BAUD);
   telemetry.println(F("XBee bridge ready. Type a message and click Send."));
@@ -325,7 +330,8 @@ void loop() {
     prevState = state;
   }
 
-  const bool following = state == State::TRACK && tracker::canFollow() &&
+  const bool blocked = bump::obstaclePresent();
+  const bool following = !blocked && state == State::TRACK && tracker::canFollow() &&
                          pecksRemaining == 0 && !servo::isPecking();
   const unsigned long scanNow = millis();
   const bool waitingForTarget = state == State::IDLE || state == State::SEARCH ||
@@ -343,7 +349,7 @@ void loop() {
       (scanElapsed - FIRST_ARC_START_MS) % (SCAN_ARC_MS + SCAN_PAUSE_MS) < SCAN_ARC_MS;
   const bool readyToScan = scanRequested && pecksRemaining == 0 && !servo::isPecking() &&
                            tracker::canScanForward();
-  const bool scanning = readyToScan && inArcWindow;
+  const bool scanning = !blocked && readyToScan && inArcWindow;
   static bool wasScanning = false;
   static bool playedLookAround = false;
   static bool playedSweep = false;
@@ -363,7 +369,14 @@ void loop() {
     }
   }
   wasScanning = scanning;
-  if (readyToScan) servo::setSteer(servo::STEER_LEFT_US);
+  bool steeringLeftForScan = readyToScan;
+  if (tracker::TWO_FRAME_SCAN_FILTER) {
+    static bool wasSteeringLeft = false;
+    if (wasSteeringLeft && scanRequested && pecksRemaining == 0 &&
+        !servo::isPecking() && tracker::holdScanSteering()) steeringLeftForScan = true;
+    wasSteeringLeft = steeringLeftForScan;
+  }
+  if (steeringLeftForScan) servo::setSteer(servo::STEER_LEFT_US);
   if (SPEED_CONTROL_ACTIVATED) {
     float targetSpeed = scanning ? SCAN_SPEED_FPS : 0.0f;
     if (following) {
@@ -402,7 +415,7 @@ void loop() {
     case State::COOLDOWN:
     case State::SEARCH:
     case State::DONE:
-      if (!readyToScan) centerEverything();
+      if (!steeringLeftForScan) centerEverything();
       break;
 
     case State::ACQUIRE:
@@ -454,7 +467,9 @@ void loop() {
       telemetry.print(lost ? F(" | NO TRACKED PERSON") : F(" | TRACKED PERSON MISSING"));
     }
 
-    if (state == State::DONE) {
+    if (blocked) {
+      telemetry.print(F(" | STOP: BUMP"));
+    } else if (state == State::DONE) {
       telemetry.println(close ? F(" | STOP: TRACKED PERSON IN PECK RANGE")
                            : F(" | STOP: WAITING AFTER PECKS"));
     } else if (blockedByOtherPerson) {

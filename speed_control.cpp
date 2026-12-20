@@ -1,4 +1,5 @@
 #include "speed_control.h"
+#include "bump.h"
 
 #include <avr/interrupt.h>
 #include <util/atomic.h>
@@ -28,6 +29,7 @@ volatile unsigned long hallPeriodUs = 0;
 volatile uint16_t hallSample = 0;
 
 bool motorArmed = false;
+volatile bool bumpStop = false;
 bool feedbackActive = false;
 bool hallFault = false;
 unsigned long armedAtUs = 0;
@@ -51,7 +53,9 @@ void setMotorDuty(float duty) {
 
   const long compare = lroundf(duty * (PWM_TOP + 1) / 100.0f);
   OCR1A = constrain(compare, 1L, (long)PWM_TOP);
-  TCCR1A |= _BV(COM1A1);
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+    if (!bumpStop && !bump::obstaclePresent()) TCCR1A |= _BV(COM1A1);
+  }
 }
 
 void armMotor(float baseDuty) {
@@ -104,6 +108,11 @@ void applyFeedback(unsigned long periodUs, uint16_t sample, float targetSpeedFps
 
 // Sample Uno R3 D4 (PD4) each PWM cycle. SoftwareSerial owns PCINT2_vect.
 ISR(TIMER1_OVF_vect) {
+  // Disconnect PWM even when the main loop is busy. D9's output latch is LOW.
+  if (bump::obstaclePresent()) {
+    TCCR1A &= ~_BV(COM1A1);
+    bumpStop = true;
+  }
   const bool hallHigh = (PIND & _BV(PD4)) != 0;
   const bool fallingEdge = hallWasHigh && !hallHigh;
   hallWasHigh = hallHigh;
@@ -140,6 +149,11 @@ void begin(Print &telemetry) {
 }
 
 void update(float targetSpeedFps, Print &telemetry, float startupDutyOverride) {
+  // Consume even brief hits and reset the controller before restarting.
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+    if (bumpStop || bump::obstaclePresent()) targetSpeedFps = 0;
+    bumpStop = false;
+  }
   const bool driveRequested = targetSpeedFps > 0.0f;
   const float baseDuty = min(BASE_DUTY_PER_FPS * targetSpeedFps, MAX_BASE_DUTY);
   const float startupDuty = startupDutyOverride > 0.0f ? startupDutyOverride : baseDuty;

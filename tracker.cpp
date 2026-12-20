@@ -27,6 +27,8 @@ static unsigned long lastSeen = 0;
 static unsigned long lastPollFinished = 0;
 static bool lastFrameValid = false;
 static bool lastFrameHasPerson = false;
+// Count camera polls, not loop iterations. Positive means clear, negative blocked.
+static int8_t scanStreak = 0;
 
 struct PersonBox {
   int x, y, width, height;
@@ -219,6 +221,14 @@ void update(bool allowAcquisition) {
   }
   lastFrameValid = resultCount >= 0;
   lastFrameHasPerson = widestPerson > 0;
+  if (TWO_FRAME_SCAN_FILTER) {
+    if (millis() - lastPollFinished >= 2 * CAMERA_POLL_MS) scanStreak = 0;
+    if (lastFrameValid && !lastFrameHasPerson && !proximityBlocked) {
+      scanStreak = scanStreak > 0 ? 2 : 1;
+    } else {
+      scanStreak = scanStreak < 0 ? -2 : -1;
+    }
+  }
   lastPollFinished = millis();
 }
 
@@ -229,7 +239,12 @@ bool isTooClose()    { return visible && tooClose; }
 bool personTooClose() { return proximityBlocked; }
 bool canFollow()    { return visible && initialized && !shouldStop && !personTooClose(); }
 bool canScanForward() {
+  if (TWO_FRAME_SCAN_FILTER && scanStreak != 2) return false;
   return lastFrameValid && !lastFrameHasPerson && !personTooClose() &&
+         millis() - lastPollFinished < 2 * CAMERA_POLL_MS;
+}
+bool holdScanSteering() {
+  return scanStreak > -2 && !personTooClose() &&
          millis() - lastPollFinished < 2 * CAMERA_POLL_MS;
 }
 int  getTargetXCenter() { return (int)filteredX; }
