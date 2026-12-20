@@ -7,6 +7,7 @@ namespace tracker {
 constexpr bool DEBUG_PRINT = false;  // true: print every detection (slows the loop)
 
 // ------ Person filter ------
+constexpr bool RANDOM_MODE = true;  // false picks the person nearest the frame center
 constexpr bool TWO_FRAME_SCAN_FILTER = true;  // false restores single-frame scanning
 constexpr int  PERSON_ID = 1;         // ID the camera gave "person" when you learned it
 constexpr int  MIN_BOX_W = 40;        // ignore tiny junk boxes

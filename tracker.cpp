@@ -87,6 +87,7 @@ void update(bool allowAcquisition) {
   visible = false;
   PersonBox selected = {};
   float bestOverlap = MIN_TARGET_OVERLAP;
+  int eligibleCount = 0;
   int widestPerson = 0;
   int secondWidestPerson = 0;
 
@@ -140,6 +141,15 @@ void update(bool allowAcquisition) {
         float score = overlap(previousBox, candidate);
         if (score <= bestOverlap) continue;
         bestOverlap = score;
+      } else if (RANDOM_MODE) {
+        // Confirm the pending pick by overlap. Sample uniformly if it disappeared.
+        float score = pendingFrames ? overlap(pendingBox, candidate) : 0.0f;
+        if (score > bestOverlap) {
+          bestOverlap = score;
+        } else if (bestOverlap > MIN_TARGET_OVERLAP ||
+                   (++eligibleCount > 1 && random(eligibleCount) != 0)) {
+          continue;
+        }
       } else if (visible) {
         const bool matchesPending = pendingFrames > 0 &&
                                     overlap(pendingBox, candidate) > MIN_TARGET_OVERLAP;
